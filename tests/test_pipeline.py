@@ -1,0 +1,149 @@
+"""Tests for the data-quality guarantees.
+
+Unit tests prove each guard trips on bad input; end-to-end tests prove a failed
+run never touches the published dashboard data.
+"""
+from __future__ import annotations
+
+import json
+import shutil
+from pathlib import Path
+
+import pandas as pd
+import pytest
+
+from etl import config
+from etl.config import TableSpec
+from etl.dq import DataQualityError, DQReport
+from etl.load import reconcile
+from etl.pipeline import run
+from etl.transform import safe_join
+from etl.validate import resolve_duplicate_keys
+
+DATA_DIR = config.REPO_ROOT / "data"
+needs_data = pytest.mark.skipif(not (DATA_DIR / "FactTable.csv").exists(), reason="source CSVs not present in data/")
+
+
+# ---------------------------------------------------------------- key handling
+
+SPEC = TableSpec("T", ["k", "v"], 0, key=["k"])
+
+
+def test_exact_duplicates_are_dropped_and_logged():
+    df = pd.DataFrame({"k": ["1", "1", "2"], "v": ["a", "a", "b"]})
+    report = DQReport()
+    out, dropped = resolve_duplicate_keys(df, SPEC, report)
+    assert out["k"].tolist() == ["1", "2"]
+    assert len(dropped) == 1 and "exact duplicate" in dropped["reason"].iloc[0]
+    assert not report.failures()
+
+
+def test_empty_shadow_row_is_dropped():
+    df = pd.DataFrame({"k": ["1", "1"], "v": [None, "a"]})
+    report = DQReport()
+    out, dropped = resolve_duplicate_keys(df, SPEC, report)
+    assert out["v"].tolist() == ["a"]
+    assert not report.failures()
+
+
+def test_conflicting_duplicate_key_fails():
+    df = pd.DataFrame({"k": ["1", "1"], "v": ["a", "b"]})
+    report = DQReport()
+    resolve_duplicate_keys(df, SPEC, report)
+    assert [c.check_id for c in report.failures()] == ["V03.key_unique.T"]
+
+
+def test_safe_join_refuses_duplicate_lookup_key():
+    left = pd.DataFrame({"k": ["1", "2"], "amt": [10.0, 20.0]})
+    right = pd.DataFrame({"k": ["1", "1", "2"], "desc": ["x", "y", "z"]})
+    with pytest.raises(DataQualityError, match="unique before join"):
+        safe_join(left, right, left_on=["k"], right_on=["k"], name="t", report=DQReport(), measures=["amt"])
+
+
+def test_safe_join_preserves_rows_and_totals():
+    left = pd.DataFrame({"k": ["1", "2", "2"], "amt": [10.0, 20.0, 5.0]})
+    right = pd.DataFrame({"k": ["1", "2"], "desc": ["x", "y"]})
+    report = DQReport()
+    out = safe_join(left, right, left_on=["k"], right_on=["k"], name="t", report=report, measures=["amt"])
+    assert len(out) == 3 and out["amt"].sum() == 35.0 and not report.failures()
+
+
+# ---------------------------------------------------------------- reconciliation
+
+def _blob(rows):
+    return json.dumps({"dataset": "x", "columns": ["sales"], "rows": [[r] for r in rows]}).encode()
+
+
+def test_reconcile_fails_when_output_total_drifts(monkeypatch):
+    monkeypatch.setattr("etl.load.RECONCILIATION", {"x": {"sales": "sales_amount"}})
+    report = DQReport()
+    reconcile({"x": _blob([100.0, 50.0])}, {"sales_amount": 151.0}, report)
+    assert report.failures() and report.failures()[0].check_id == "L01.reconcile.x.sales"
+
+    report = DQReport()
+    reconcile({"x": _blob([100.0, 50.0])}, {"sales_amount": 150.004}, report)  # within rounding tolerance
+    assert not report.failures()
+
+
+# ---------------------------------------------------------------- end to end
+
+@pytest.fixture
+def workspace(tmp_path):
+    data = tmp_path / "data"
+    shutil.copytree(DATA_DIR, data)
+    publish = tmp_path / "publish"
+    publish.mkdir()
+    (publish / "manifest.json").write_text('{"sentinel": "last known good"}')
+    return data, publish, tmp_path / "audit"
+
+
+@needs_data
+def test_full_run_passes_and_reconciles(workspace):
+    data, publish, audit = workspace
+    manifest = run(data, publish, audit)
+    assert manifest["status"] == "PASSED"
+    src = manifest["input_control_totals"]
+    region = next(d for d in manifest["datasets"] if d["dataset"] == "region_month")
+    assert abs(region["control_totals"]["sales"]["total"] - src["sales_amount"]) < 1
+    assert json.loads((publish / "manifest.json").read_text())["status"] == "PASSED"
+    assert (audit / "dedupe_log.csv").exists()
+
+
+def _corrupt(path: Path, old: str, new: str):
+    text = path.read_text(encoding="utf-8")
+    assert old in text
+    path.write_text(text.replace(old, new, 1), encoding="utf-8")
+
+
+@needs_data
+@pytest.mark.parametrize("table, old, new, failing_check", [
+    # conflicting duplicate key in a lookup table
+    ("ProductGroupMaster.csv", "2,Baked Goods", "1,Baked Goods", "V03.key_unique.ProductGroupMaster"),
+    # a sales line whose margin no longer adds up
+    ("FactTable.csv", ",2012-05-01\n", ",2012-05-01\n", None),
+    # malformed row (unquoted thousands separator adds a field)
+    ("Budget.csv", "Africa_201001,67900", "Africa_201001,67,900", "E01.parse.Budget"),
+    # text in a numeric column
+    ("Budget.csv", "Africa_201001,67900", "Africa_201001,67k", "V01.numeric.Budget.Budget Amount"),
+    # a fact key with no customer master record
+    ("CustomerMaster.csv", "\n10004245,", "\n99999999,", "V09.fact_customer"),
+])
+def test_failed_run_does_not_publish(workspace, table, old, new, failing_check):
+    data, publish, audit = workspace
+    if failing_check is None:  # tamper with one sales amount so Sales != Cost + Margin
+        df = pd.read_csv(data / table, dtype=str, keep_default_na=False)
+        i = df.index[df["Sales Amount"] != r"\N"][0]
+        df.loc[i, "Sales Amount"] = str(float(df.loc[i, "Sales Amount"]) + 1000)
+        df.to_csv(data / table, index=False)
+        failing_check = "V07.margin_identity"
+    else:
+        _corrupt(data / table, old, new)
+
+    with pytest.raises(DataQualityError):
+        run(data, publish, audit)
+
+    # dashboard data untouched, failure recorded in the audit report
+    assert json.loads((publish / "manifest.json").read_text()) == {"sentinel": "last known good"}
+    report = json.loads((audit / "dq_report.json").read_text(encoding="utf-8"))
+    assert report["status"] == "FAILED"
+    assert failing_check in [c["check_id"] for c in report["checks"] if c["status"] == "FAIL"]

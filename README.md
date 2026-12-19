@@ -1,0 +1,140 @@
+# CFO business-performance dashboard
+
+This project has two parts:
+- a Python pipeline that reads the supplied CSVs, checks them and writes small pre-aggregated JSON files;
+- a one-page React dashboard that reads those files.
+
+If any data-quality check fails, the pipeline stops and the dashboard is not updated. The dashboard checks the files again in the browser and shows no figures if anything does not reconcile.
+
+## Runtimes
+
+| Tool | Version used |
+|---|---|
+| Python | 3.9.5 (any 3.9+ should work) |
+| Node.js | 26.15.1 (Node 18+ should work) |
+| npm | 11.21.3 |
+
+## Quick start
+
+1. **Put the CSVs in `data/`** (`data/FactTable.csv`, `data/Budget.csv`, …). To use another folder, pass `--data-dir <path>` or set `IMC_DATA_DIR`.
+
+2. **Run the pipeline** (from the repo root):
+
+   ```bash
+   python -m venv .venv
+   # Windows:      .venv\Scripts\activate
+   # macOS/Linux:  source .venv/bin/activate
+   pip install -r requirements.txt
+   python -m etl            # add -v to log every check, not only warnings and failures
+   ```
+
+   Output: `dashboard/public/data/*.json` for the dashboard, plus an audit trail in `output/audit/`. The exit code is non-zero if any blocking check fails.
+
+3. **Start the dashboard:**
+
+   ```bash
+   cd dashboard
+   npm install
+   npm run dev              # open http://localhost:5173
+   ```
+
+4. **Tests (optional):** run `pytest` in the repo root and `npm test` in `dashboard/`.
+
+## Pipeline design
+
+The code in `etl/` has one module per step, and each step ends with a data-quality gate.
+
+| Step | Module | What it does |
+|---|---|---|
+| 1. Extract | `extract.py` | Reads each CSV as text. Only `\N` counts as missing, and IDs stay IDs. Rejects rows with the wrong number of fields. Checks columns against the contract in `config.py`. Records each file's SHA-256 and row count. Takes the **input control totals** from the raw text before any cleaning. |
+| 2. Validate | `validate.py` | Converts types. Removes duplicate keys (see below). Proves the rules that Transform relies on: referential integrity, `Sales = Cost + Margin` on every line, `MonthlyRegionKey = Region_YYYYMM`, the fact row types, AR ageing agreeing with the AR summary, a contiguous calendar, and a budget row for every region and month. |
+| 3. Transform | `transform.py` | Builds the aggregates. Every join goes through `safe_join`, which first checks the lookup key is unique, then checks that the join added or lost no rows and changed no measure total. Budget is joined only after sales are aggregated to region × month, so it can never be repeated across sales lines. |
+| 4. Load | `load.py` | Writes compact columnar JSON. Re-reads every file and **reconciles each measure to the input control totals**, allowing for nothing beyond the worst-case rounding error. Writes `manifest.json` with checksums and control totals. Files are written to a staging folder and only swapped in when every check has passed. |
+
+`pipeline.py` runs the 4 steps in order. If a step fails, the run stops, `output/audit/dq_report.json` and `dq_checks.csv` record why, and the dashboard's data folder keeps the last good data.
+
+### Duplicate keys
+
+Every lookup key is checked for uniqueness before it is used in a join. Duplicates are resolved only by rules that lose no information, and each dropped row is written to `output/audit/dedupe_log.csv`:
+
+| Table | Problem found | Resolution |
+|---|---|---|
+| `AccountGroupMaster` | 27 rows but only 3 keys (each row repeated 9 times) | Exact duplicate rows dropped |
+| `InventoryBalances` | 12 product names appear twice: once with data, once completely empty | Empty copy dropped |
+
+Any other duplicate key, where two rows share a key but carry different data, is a **blocking failure**: the pipeline will not guess which row is right. The tests prove this.
+
+### Data-quality checks
+
+- **Pipeline:** about 280 checks across extract, validate, transform and load. The full list is in `output/audit/dq_checks.csv`. A failed check stops the run before anything is published.
+- **Browser** (`dashboard/src/data/integrity.js`): before rendering, the dashboard checks the SHA-256 and row count of every file. It re-adds every measure column and compares the result with both the manifest total and the **input total from the raw CSVs**. Any mismatch shows a "Dashboard blocked" screen instead of figures.
+- **View reconciliation** (`metrics.js`): every time a filter changes, the dashboard checks that the headline sales, margin and opex equal the totals in the product, channel, customer, region and expense-account breakdowns.
+- The *Data quality and reconciliation* panel at the bottom of the dashboard shows these results.
+- **Tests:**
+  - `tests/test_pipeline.py` corrupts copies of the CSVs: a conflicting duplicate key, a broken margin, a malformed row, text in a numeric field, and an orphan customer. Each test checks that the run fails and nothing is published.
+  - `integrity.test.js` checks that the browser gate catches a tampered file, a dropped row and a changed total.
+  - It also checks that every month × mode × region view reconciles.
+
+### Output files (`dashboard/public/data/`, ~450 KB in total)
+
+The dashboard loads 11 small pre-aggregated files instead of the 12 MB fact table. Each file has only the detail its panel needs.
+
+| File | Detail level |
+|---|---|
+| `region_month` | month × region: sales, cost, margin, quantity, lines, budget, open orders |
+| `product_month`, `channel_month`, `customer_month` | month × region × product group / segment / customer |
+| `expense_month`, `expense_account_month` | month × region × account group; month × account |
+| `ar_accounts`, `inventory_by_class`, `inventory_slow_movers` | undated snapshot positions |
+| `customers`, `calendar` | lookup tables for the dashboard |
+| `manifest.json`, `dq_report.json` | checksums, control totals and the full check results |
+
+## How to read the dashboard
+
+- **Reporting month** is `YYYYMM`. It defaults to **May 2012**, the latest month that has actuals (HistoryFlag = 1 and sales recorded). **The data does not confirm that May 2012 is a closed month**, so the page says so and you can pick an earlier month. Budgets run to December 2012.
+- **Year to date / Month** switches the comparison period. Prior year means the same months one year earlier.
+- **Budget** is the sales budget for each region and month, compared with *Sales Amount* on invoiced lines.
+- **Gross margin** is Sales Amount minus Sales Cost Amount. **Margin after opex** is gross margin minus operating expenses from `Expenses.csv`.
+- **Amounts** are in the common sample currency, with no currency symbol.
+- **Receivables and inventory** have no snapshot date. They are shown as undated, company-wide positions and the filters do not affect them.
+- **Open order book** is the *Open Order Amount* on open orders, grouped by the order line's `YYYYMM`.
+
+### Things noticed in the data
+
+- **Fact table row types.** `FactTable` mixes 4 kinds of row:
+  - 54,947 invoiced lines, which carry all the sales;
+  - 1,295 open orders, which carry all the open-order value;
+  - 1,001 cancelled or back-ordered lines with no amounts;
+  - 16,174 filler rows with no customer.
+
+  The pipeline checks that amounts appear only on the right kind of row.
+- **Regional expenses look allocated, not booked locally.** Every region shows exactly the same expense variance against budget in every month. Judge cost control at company level.
+- **Sales are concentrated and swing a lot from year to year.** One customer bought 9.2M in 2011 and nothing so far in 2012, and regional growth rates swing hugely. The dashboard flags customers lost and shows growth off a tiny base as ">+999%".
+- **The open-order book looks stale.** Most of it is dated Sep–Nov 2011.
+- `AccountMaster` lists 52 balance-sheet accounts whose group is not in `AccountGroupMaster`. No expenses are booked to them, so this is a warning, not a failure.
+
+### Deliberately not used
+
+- `OrderDate`, `Promised Delivery Date` and the `Late Shipment` flag. They use a different date basis, and the brief rules them out for periods and delivery performance.
+- `CustomerAddressMaster`. Its countries (Australia and New Zealand) contradict its US cities and zip codes, so region is taken from the fact table instead.
+- `LanguageList` and `Translations` (helpers for the old app's interface).
+
+## Repository layout
+
+```
+etl/                 Python pipeline (config, extract, validate, transform, load, pipeline)
+tests/               pipeline tests (pytest)
+dashboard/           React + Vite + Recharts dashboard
+  src/data/          integrity.js (browser DQ gate), metrics.js (all calculations)
+  src/components/    charts, tables, DQ panel
+data/                put the source CSVs here (not committed)
+output/audit/        DQ report, check list, de-dup log, extract manifest (generated)
+ETL.ipynb            early exploration notebook (not used by the pipeline)
+```
+
+## Next steps with more time
+
+- Confirm the last closed month with Finance, and add a period-close flag to the pipeline.
+- Agree how regional expenses are allocated, and whether Late Shipment can be rebuilt on a valid date basis.
+- Add an as-of date for receivables and inventory so DSO and stock cover can be shown.
+- Put account-level expenses by region into the output files so the expense table can be filtered by region.
+- Run the pipeline in CI and keep each run's audit output in a dated folder.
