@@ -3,9 +3,11 @@
 Unit tests prove each guard trips on bad input; end-to-end tests prove a failed
 run never touches the published dashboard data.
 """
+
 from __future__ import annotations
 
 import json
+import os
 import shutil
 from pathlib import Path
 
@@ -15,7 +17,7 @@ import pytest
 from etl import config
 from etl.config import TableSpec
 from etl.dq import DataQualityError, DQReport
-from etl.load import reconcile
+from etl.load import _publish, reconcile
 from etl.pipeline import run
 from etl.transform import safe_join
 from etl.validate import resolve_duplicate_keys
@@ -70,6 +72,7 @@ def test_safe_join_preserves_rows_and_totals():
 
 # ---------------------------------------------------------------- reconciliation
 
+
 def _blob(rows):
     return json.dumps({"dataset": "x", "columns": ["sales"], "rows": [[r] for r in rows]}).encode()
 
@@ -85,7 +88,33 @@ def test_reconcile_fails_when_output_total_drifts(monkeypatch):
     assert not report.failures()
 
 
+# ---------------------------------------------------------------- publishing
+
+
+def test_publish_restores_previous_data_if_swap_fails(tmp_path, monkeypatch):
+    target = tmp_path / "data"
+    target.mkdir()
+    (target / "manifest.json").write_text("last known good")
+    staging = tmp_path / "data.staging"
+    staging.mkdir()
+    (staging / "manifest.json").write_text("new")
+
+    real_replace = os.replace
+
+    def fail_on_staging(src, dst):
+        if Path(src) == staging:
+            raise OSError("simulated failure swapping staging in")
+        real_replace(src, dst)
+
+    monkeypatch.setattr("etl.load.os.replace", fail_on_staging)
+    with pytest.raises(OSError):
+        _publish(staging, target)
+    assert (target / "manifest.json").read_text() == "last known good"
+    assert not (tmp_path / "data.previous").exists()
+
+
 # ---------------------------------------------------------------- end to end
+
 
 @pytest.fixture
 def workspace(tmp_path):
@@ -116,18 +145,21 @@ def _corrupt(path: Path, old: str, new: str):
 
 
 @needs_data
-@pytest.mark.parametrize("table, old, new, failing_check", [
-    # conflicting duplicate key in a lookup table
-    ("ProductGroupMaster.csv", "2,Baked Goods", "1,Baked Goods", "V03.key_unique.ProductGroupMaster"),
-    # a sales line whose margin no longer adds up
-    ("FactTable.csv", ",2012-05-01\n", ",2012-05-01\n", None),
-    # malformed row (unquoted thousands separator adds a field)
-    ("Budget.csv", "Africa_201001,67900", "Africa_201001,67,900", "E01.parse.Budget"),
-    # text in a numeric column
-    ("Budget.csv", "Africa_201001,67900", "Africa_201001,67k", "V01.numeric.Budget.Budget Amount"),
-    # a fact key with no customer master record
-    ("CustomerMaster.csv", "\n10004245,", "\n99999999,", "V09.fact_customer"),
-])
+@pytest.mark.parametrize(
+    "table, old, new, failing_check",
+    [
+        # conflicting duplicate key in a lookup table
+        ("ProductGroupMaster.csv", "2,Baked Goods", "1,Baked Goods", "V03.key_unique.ProductGroupMaster"),
+        # a sales line whose margin no longer adds up
+        ("FactTable.csv", ",2012-05-01\n", ",2012-05-01\n", None),
+        # malformed row (unquoted thousands separator adds a field)
+        ("Budget.csv", "Africa_201001,67900", "Africa_201001,67,900", "E01.parse.Budget"),
+        # text in a numeric column
+        ("Budget.csv", "Africa_201001,67900", "Africa_201001,67k", "V01.numeric.Budget.Budget Amount"),
+        # a fact key with no customer master record
+        ("CustomerMaster.csv", "\n10004245,", "\n99999999,", "V09.fact_customer"),
+    ],
+)
 def test_failed_run_does_not_publish(workspace, table, old, new, failing_check):
     data, publish, audit = workspace
     if failing_check is None:  # tamper with one sales amount so Sales != Cost + Margin

@@ -21,20 +21,32 @@ export function pct(v, digits = 1, signed = true) {
   return `${signed && v > 0 ? "+" : ""}${s.replace("-", "−")}%`;
 }
 
-export function pp(a, b) {
+/**
+ * Gap between two percentages, a − b, e.g. a margin of 32% vs 30% -> "+2.0%".
+ * This is the difference in percentage points, NOT the relative change (which would be +6.7%).
+ */
+export function percentDiff(a, b) {
   if (a === null || b === null || a === undefined || b === undefined) return "–";
   const d = (a - b) * 100;
-  return `${d > 0 ? "+" : ""}${d.toFixed(1).replace("-", "−")}%`; // difference between two percentages
+  return `${d > 0 ? "+" : ""}${d.toFixed(1).replace("-", "−")}%`;
 }
+
+/** The status shown on chips: reserved colour + icon + label, so colour is never the only signal. */
+export const STATUS = {
+  good: { level: "good", icon: "✓", label: "On track" },
+  watch: { level: "warning", icon: "!", label: "Watch" },
+  critical: { level: "critical", icon: "✕", label: "Needs attention" },
+  none: { level: "none", icon: "·", label: "n/a" },
+};
 
 /**
  * Status for a variance, using reserved status colours + icon + label (never colour alone).
  * higherIsBetter=false for costs.
  */
 export function status(variance, { higherIsBetter = true, warnBand = 0.05 } = {}) {
-  if (variance === null || variance === undefined || !Number.isFinite(variance)) return { level: "none", icon: "·", label: "n/a" };
+  if (variance === null || variance === undefined || !Number.isFinite(variance)) return STATUS.none;
   const v = higherIsBetter ? variance : -variance;
-  if (v >= 0) return { level: "good", icon: "✓", label: "On track" };
-  if (v >= -warnBand) return { level: "warning", icon: "!", label: "Watch" };
-  return { level: "critical", icon: "✕", label: "Needs attention" };
+  if (v >= 0) return STATUS.good;
+  if (v >= -warnBand) return STATUS.watch;
+  return STATUS.critical;
 }

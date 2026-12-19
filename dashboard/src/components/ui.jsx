@@ -18,7 +18,9 @@ export function Card({ title, subtitle, children, className = "", aside }) {
 export function StatusChip({ s }) {
   return (
     <span className={`chip chip-${s.level}`} title={s.label}>
-      <span className="chip-icon" aria-hidden="true">{s.icon}</span>
+      <span className="chip-icon" aria-hidden="true">
+        {s.icon}
+      </span>
       {s.label}
     </span>
   );

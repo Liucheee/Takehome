@@ -3,16 +3,40 @@ import { readFileSync, existsSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { preciseSum, toRecords, verifyDataset } from "./integrity.js";
 import {
-  comparisonWindow, compareBySplit, kpis, latestActualPeriod, monthlyTrend, openOrderBook, reconcileView, regionsOf,
-  toSelection, trendByRegion, ALL,
+  comparisonWindow,
+  compareBy,
+  compareBySplit,
+  customerSummary,
+  inventorySummary,
+  kpis,
+  latestActualPeriod,
+  monthlyTrend,
+  openOrderBook,
+  openOrderSummary,
+  receivablesSummary,
+  reconcileView,
+  regionsOf,
+  shiftMonths,
+  toSelection,
+  trendByRegion,
+  ALL,
 } from "./metrics.js";
 import { regionColors, THEMES } from "../theme.js";
 
 const entry = {
-  dataset: "x", file: "x.json", rows: 2, sha256: "abc",
+  dataset: "x",
+  file: "x.json",
+  rows: 2,
+  sha256: "abc",
   control_totals: { sales: { total: 150, input_total: 150, tolerance: 0.01, source: "sales_amount" } },
 };
-const payload = { columns: ["k", "sales"], rows: [["a", 100], ["b", 50]] };
+const payload = {
+  columns: ["k", "sales"],
+  rows: [
+    ["a", 100],
+    ["b", 50],
+  ],
+};
 
 describe("browser integrity gate", () => {
   it("passes a dataset that matches manifest and input totals", () => {
@@ -21,18 +45,30 @@ describe("browser integrity gate", () => {
   });
 
   it("fails when the file was edited after the pipeline ran", () => {
-    const tampered = { ...payload, rows: [["a", 100], ["b", 60]] };
-    const failed = verifyDataset(entry, tampered, { sales_amount: 150 }, "def").filter((c) => c.status === "FAIL").map((c) => c.id);
+    const tampered = {
+      ...payload,
+      rows: [
+        ["a", 100],
+        ["b", 60],
+      ],
+    };
+    const failed = verifyDataset(entry, tampered, { sales_amount: 150 }, "def")
+      .filter((c) => c.status === "FAIL")
+      .map((c) => c.id);
     expect(failed).toEqual(["F02.x", "F04.x", "F05.x"]);
   });
 
   it("fails when manifest and input totals disagree", () => {
-    const failed = verifyDataset(entry, payload, { sales_amount: 151 }, "abc").filter((c) => c.status === "FAIL").map((c) => c.id);
+    const failed = verifyDataset(entry, payload, { sales_amount: 151 }, "abc")
+      .filter((c) => c.status === "FAIL")
+      .map((c) => c.id);
     expect(failed).toEqual(["F05.x"]);
   });
 
   it("fails on a dropped row", () => {
-    const failed = verifyDataset(entry, { ...payload, rows: [["a", 100]] }, { sales_amount: 150 }, "abc").filter((c) => c.status === "FAIL");
+    const failed = verifyDataset(entry, { ...payload, rows: [["a", 100]] }, { sales_amount: 150 }, "abc").filter(
+      (c) => c.status === "FAIL",
+    );
     expect(failed.map((c) => c.id)).toContain("F03.x");
   });
 
@@ -135,5 +171,55 @@ describe.skipIf(!haveData)("published pipeline output", () => {
 
   it("defaults to the latest month with actuals", () => {
     expect(latestActualPeriod(data.calendar, data.region_month)).toBe("2012-05");
+  });
+
+  // The panel summaries replaced arithmetic that used to sit in App.jsx; each is
+  // checked against a plain re-statement of the old inline formula.
+  const sum = (xs) => xs.reduce((s, x) => s + x, 0);
+
+  it("receivablesSummary matches summing the AR accounts directly", () => {
+    const ar = receivablesSummary(data.ar_accounts);
+    expect(ar.open).toBeCloseTo(sum(data.ar_accounts.map((r) => r.open)), 6);
+    expect(ar.overdue31).toBeCloseTo(sum(data.ar_accounts.map((r) => r.d31_60 + r.d60_plus)), 6);
+    expect(ar.mostOverdue).toHaveLength(5);
+  });
+
+  it("inventorySummary: bands keep the total; slow = under 3 turns", () => {
+    const rows = data.inventory_by_class;
+    const inv = inventorySummary(rows);
+    expect(inv.total).toBeCloseTo(sum(rows.map((r) => r.stock_value)), 6);
+    expect(sum(inv.bands.map((b) => b.stock_value))).toBeCloseTo(inv.total, 6);
+    expect(sum(inv.bands.map((b) => b.items))).toBe(sum(rows.map((r) => r.items)));
+    const slow = sum(rows.filter((r) => r.turns_floor !== null && r.turns_floor < 3).map((r) => r.stock_value));
+    expect(inv.slow).toBeCloseTo(slow, 6);
+  });
+
+  it("openOrderSummary: stale = order months 6+ before the latest actuals month", () => {
+    const book = openOrderBook(data, ALL);
+    const latest = latestActualPeriod(data.calendar, data.region_month);
+    const open = openOrderSummary(book, latest);
+    expect(open.total).toBeCloseTo(sum(book.map((r) => r.amount)), 6);
+    expect(open.stale).toBeCloseTo(sum(book.filter((r) => r.period < shiftMonths(latest, -5)).map((r) => r.amount)), 6);
+    expect(shiftMonths("2012-05", -6)).toBe("2011-11");
+    expect(shiftMonths("2012-01", -1)).toBe("2011-12");
+  });
+
+  it("customerSummary: top 10, lost customers and decliners", () => {
+    const customers = compareBy(data.customer_month, win, (r) => r.customer_id, ALL);
+    const k = kpis(data, win, ALL);
+    const c = customerSummary(customers, k.sales, k.pySales);
+    const top10 = [...customers].sort((a, b) => b.sales - a.sales).slice(0, 10);
+    expect(c.top10.map((x) => x.key)).toEqual(top10.map((x) => x.key));
+    expect(c.top3Share).toBeCloseTo(sum(top10.slice(0, 3).map((x) => x.sales)) / k.sales, 9);
+    const lost = customers.filter((x) => x.pySales > 0 && x.sales <= 0);
+    expect(c.lostCount).toBe(lost.length);
+    expect(c.lostPySales).toBeCloseTo(sum(lost.map((x) => x.pySales)), 6);
+    expect(c.decliners.every((x, i, a) => i === 0 || a[i - 1].change <= x.change)).toBe(true);
+  });
+
+  it("kpis: gross margin change is null, not the margin itself, when prior year is missing", () => {
+    const k = kpis(data, { cur: ["2010-01"], py: [] }, ALL);
+    expect(k.pyGmPct).toBeNull();
+    expect(k.gmChange).toBeNull();
   });
 });

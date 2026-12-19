@@ -4,6 +4,7 @@ Each stage ends with a DQ gate.  If any blocking check fails the run stops,
 the audit report is still written to ``output/audit/`` for investigation,
 the process exits non-zero, and the dashboard's data folder is not modified.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -29,16 +30,20 @@ log = logging.getLogger("etl")
 def _write_audit(audit_dir: Path, report: DQReport, run_info: dict, extract_manifest=None, dedupe_log=None) -> None:
     audit_dir.mkdir(parents=True, exist_ok=True)
     (audit_dir / "dq_report.json").write_text(
-        json.dumps(jsonable({**run_info, **report.to_dict()}), indent=1, ensure_ascii=False), encoding="utf-8")
+        json.dumps(jsonable({**run_info, **report.to_dict()}), indent=1, ensure_ascii=False), encoding="utf-8"
+    )
     pd.DataFrame([vars(r) for r in report.results]).to_csv(audit_dir / "dq_checks.csv", index=False)
     if extract_manifest is not None:
-        (audit_dir / "extract_manifest.json").write_text(json.dumps(jsonable(extract_manifest), indent=1), encoding="utf-8")
+        (audit_dir / "extract_manifest.json").write_text(
+            json.dumps(jsonable(extract_manifest), indent=1), encoding="utf-8"
+        )
     if dedupe_log is not None:
         dedupe_log.to_csv(audit_dir / "dedupe_log.csv", index=False)
 
 
-def run(data_dir: Path = config.DATA_DIR, publish_dir: Path = config.PUBLISH_DIR,
-        audit_dir: Path = config.AUDIT_DIR) -> dict:
+def run(
+    data_dir: Path = config.DATA_DIR, publish_dir: Path = config.PUBLISH_DIR, audit_dir: Path = config.AUDIT_DIR
+) -> dict:
     report = DQReport()
     run_info = {
         "run_id": datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ"),
@@ -67,8 +72,14 @@ def run(data_dir: Path = config.DATA_DIR, publish_dir: Path = config.PUBLISH_DIR
     run_info["status"] = "PASSED"
     _write_audit(audit_dir, report, run_info, extract_manifest, dedupe_log)
     s = report.summary()
-    log.info("PIPELINE PASSED in %.1fs: %d checks passed, %d warnings, %d failed. Published %d datasets.",
-             time.time() - t0, s["PASS"], s["WARN"], s["FAIL"], len(manifest["datasets"]))
+    log.info(
+        "PIPELINE PASSED in %.1fs: %d checks passed, %d warnings, %d failed. Published %d datasets.",
+        time.time() - t0,
+        s["PASS"],
+        s["WARN"],
+        s["FAIL"],
+        len(manifest["datasets"]),
+    )
     return manifest
 
 

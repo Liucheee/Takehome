@@ -1,22 +1,37 @@
 /**
  * Pure functions turning the verified, pre-aggregated datasets into the
- * numbers on screen.  No component does arithmetic of its own, so every figure
- * can be traced back to one function here.
+ * numbers on screen.  No component calculates a business figure of its own
+ * (components only scale bars to fit), so every figure can be traced back to
+ * one function here.
  */
 import { preciseSum } from "./integrity.js";
 
 export const ALL = "All regions";
 
-/** Latest month that has actuals (HistoryFlag = 1 AND sales recorded). Not a confirmed close. */
-export function latestActualPeriod(calendar, regionMonth) {
-  const withSales = new Set(regionMonth.filter((r) => r.lines > 0).map((r) => r.period));
-  const candidates = calendar.filter((c) => c.has_actuals && withSales.has(c.period)).map((c) => c.period);
-  return candidates.sort().at(-1);
-}
+/** Inventory turning fewer times a year than this is a slow mover. Must match SLOW_MOVER_MAX_TURNS in etl/config.py. */
+export const SLOW_MOVER_MAX_TURNS = 3;
+/** Open orders dated this many months or more before the latest actuals month count as stale. */
+export const STALE_ORDER_MONTHS = 6;
 
+/** Months that have actuals (HistoryFlag = 1 AND sales recorded), oldest first. */
 export function actualPeriods(calendar, regionMonth) {
   const withSales = new Set(regionMonth.filter((r) => r.lines > 0).map((r) => r.period));
-  return calendar.filter((c) => c.has_actuals && withSales.has(c.period)).map((c) => c.period).sort();
+  return calendar
+    .filter((c) => c.has_actuals && withSales.has(c.period))
+    .map((c) => c.period)
+    .sort();
+}
+
+/** Latest month that has actuals. Not a confirmed close. */
+export function latestActualPeriod(calendar, regionMonth) {
+  return actualPeriods(calendar, regionMonth).at(-1);
+}
+
+/** 'YYYY-MM' moved by n months (negative = earlier). */
+export function shiftMonths(period, n) {
+  const [y, m] = period.split("-").map(Number);
+  const d = new Date(Date.UTC(y, m - 1 + n, 1));
+  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}`;
 }
 
 /** Current and prior-year comparison months for a selected month and mode ('ytd' | 'month'). */
@@ -24,12 +39,16 @@ export function comparisonWindow(calendar, period, mode) {
   const sel = calendar.find((c) => c.period === period);
   const pick = (year) =>
     calendar
-      .filter((c) => c.fiscal_year === year && (mode === "ytd" ? c.month_num <= sel.month_num : c.month_num === sel.month_num))
+      .filter(
+        (c) =>
+          c.fiscal_year === year && (mode === "ytd" ? c.month_num <= sel.month_num : c.month_num === sel.month_num),
+      )
       .map((c) => c.period);
   const cur = pick(sel.fiscal_year);
   const py = pick(sel.fiscal_year - 1);
   const label = mode === "ytd" ? `YTD ${sel.month_label} ${sel.fiscal_year}` : `${sel.month_label} ${sel.fiscal_year}`;
-  const pyLabel = mode === "ytd" ? `YTD ${sel.month_label} ${sel.fiscal_year - 1}` : `${sel.month_label} ${sel.fiscal_year - 1}`;
+  const pyLabel =
+    mode === "ytd" ? `YTD ${sel.month_label} ${sel.fiscal_year - 1}` : `${sel.month_label} ${sel.fiscal_year - 1}`;
   return { cur, py, label, pyLabel, hasPy: py.length === cur.length && py.length > 0 };
 }
 
@@ -69,8 +88,12 @@ export function total(rows, months, field, region = ALL) {
   return preciseSum(rows.filter((r) => set.has(r.period) && inRegion(region)(r)).map((r) => r[field]));
 }
 
-export const pct = (a, b) => (b ? a / b - 1 : null);
+/** Relative change of a against b (0.05 = 5% above b); null when b is 0 or missing. */
+export const growth = (a, b) => (b ? a / b - 1 : null);
+/** a as a share of b; null when b is 0 or missing. */
 export const ratio = (a, b) => (b ? a / b : null);
+/** Difference between two ratios (e.g. gross margin %), null if either is missing. */
+const ratioChange = (a, b) => (a === null || b === null ? null : a - b);
 
 export function kpis(data, win, region) {
   const rm = data.region_month;
@@ -86,18 +109,31 @@ export function kpis(data, win, region) {
   const opex = e(win.cur, "actual");
   const opexBudget = e(win.cur, "budget");
   const pyOpex = e(win.py, "actual");
+  const gmPct = ratio(margin, sales);
+  const pyGmPct = ratio(pyMargin, pySales);
+  const contribution = margin - opex;
+  const pyContribution = pyMargin - pyOpex;
   return {
-    sales, pySales, budget,
-    salesVsBudget: pct(sales, budget),
-    salesVsPy: pct(sales, pySales),
-    margin, pyMargin,
-    gmPct: ratio(margin, sales),
-    pyGmPct: ratio(pyMargin, pySales),
-    opex, opexBudget, pyOpex,
-    opexVsBudget: pct(opex, opexBudget),
-    contribution: margin - opex,
-    pyContribution: pyMargin - pyOpex,
+    sales,
+    pySales,
+    budget,
+    salesVsBudget: growth(sales, budget),
+    salesVsPy: growth(sales, pySales),
     budgetGap: sales - budget,
+    margin,
+    pyMargin,
+    gmPct,
+    pyGmPct,
+    gmChange: ratioChange(gmPct, pyGmPct),
+    opex,
+    opexBudget,
+    pyOpex,
+    opexVsBudget: growth(opex, opexBudget),
+    opexVsPy: growth(opex, pyOpex),
+    contribution,
+    pyContribution,
+    contributionPct: ratio(contribution, sales),
+    contributionChange: contribution - pyContribution,
   };
 }
 
@@ -119,7 +155,16 @@ export function monthlyTrend(data, region, calendar) {
       label: `${cal.get(o.period).month_label} ${String(cal.get(o.period).fiscal_year).slice(2)}`,
       actual: o.lines > 0 ? preciseSum(o.sales) : null, // no actuals -> gap, not zero
       budget: preciseSum(o.budget),
-    }));
+    }))
+    .map((r) => ({ ...r, vsBudget: r.actual === null ? null : growth(r.actual, r.budget) }));
+}
+
+/** Actual and budget summed over the given months of a monthlyTrend series. */
+export function trendWindowTotal(rows, months) {
+  const inWindow = rows.filter((r) => months.includes(r.period));
+  const actual = preciseSum(inWindow.map((r) => r.actual));
+  const budget = preciseSum(inWindow.map((r) => r.budget));
+  return { actual, budget, vsBudget: growth(actual, budget) };
 }
 
 function groupTotals(rows, months, keyFn, fields, region) {
@@ -160,10 +205,11 @@ export function compareBy(rows, win, keyFn, region, extra = ["margin"]) {
       sales: c.sales,
       pySales: p.sales,
       change: c.sales - p.sales,
-      changePct: pct(c.sales, p.sales),
+      changePct: growth(c.sales, p.sales),
       margin: c.margin,
       gmPct: ratio(c.margin, c.sales),
       pyGmPct: ratio(p.margin, p.sales),
+      gmChange: ratioChange(ratio(c.margin, c.sales), ratio(p.margin, p.sales)),
     };
   });
 }
@@ -172,20 +218,39 @@ export function expenseByGroup(data, win, region) {
   const fields = ["actual", "budget"];
   const cur = groupTotals(data.expense_month, win.cur, (r) => r.account_group, fields, region);
   const py = groupTotals(data.expense_month, win.py, (r) => r.account_group, ["actual"], region);
-  return [...cur].map(([group, v]) => ({
-    group, actual: v.actual, budget: v.budget, variance: v.actual - v.budget,
-    variancePct: pct(v.actual, v.budget), pyActual: py.get(group)?.actual ?? 0,
-  })).sort((a, b) => b.actual - a.actual);
+  return [...cur]
+    .map(([group, v]) => {
+      const pyActual = py.get(group)?.actual ?? 0;
+      return {
+        group,
+        actual: v.actual,
+        budget: v.budget,
+        variance: v.actual - v.budget,
+        variancePct: growth(v.actual, v.budget),
+        pyActual,
+        actualVsPy: growth(v.actual, pyActual),
+      };
+    })
+    .sort((a, b) => b.actual - a.actual);
 }
 
 /** Account-level overspends (all regions; account detail is not split by region in the pipeline). */
 export function expenseAccounts(data, win) {
   const fields = ["actual", "budget"];
   const cur = groupTotals(data.expense_account_month, win.cur, (r) => `${r.account_group}|${r.account}`, fields, ALL);
-  return [...cur].map(([k, v]) => {
-    const [group, account] = k.split("|");
-    return { group, account, actual: v.actual, budget: v.budget, variance: v.actual - v.budget, variancePct: pct(v.actual, v.budget) };
-  }).sort((a, b) => b.variance - a.variance);
+  return [...cur]
+    .map(([k, v]) => {
+      const [group, account] = k.split("|");
+      return {
+        group,
+        account,
+        actual: v.actual,
+        budget: v.budget,
+        variance: v.actual - v.budget,
+        variancePct: growth(v.actual, v.budget),
+      };
+    })
+    .sort((a, b) => b.variance - a.variance);
 }
 
 /** Open order amount by order month; each row also carries one field per region (for the split view). */
@@ -225,16 +290,122 @@ export function compareBySplit(rows, win, keyFn, regions, extra) {
   return [...byKey.values()];
 }
 
-/** Expense group actuals split by region. */
+/** Expense group actuals split by region (one field per region). */
 export function expenseByGroupSplit(data, win, regions) {
-  const total = expenseByGroup(data, win, regions);
-  return total.map((g) => {
+  const actualByRegion = new Map(
+    regions.map((region) => [region, new Map(expenseByGroup(data, win, region).map((g) => [g.group, g.actual]))]),
+  );
+  return expenseByGroup(data, win, regions).map((g) => {
     const o = { ...g };
-    for (const region of regions) {
-      o[region] = expenseByGroup(data, win, region).find((x) => x.group === g.group)?.actual ?? 0;
-    }
+    for (const region of regions) o[region] = actualByRegion.get(region).get(g.group) ?? 0;
     return o;
   });
+}
+
+/* ------------------------------------------------------------------ panel summaries */
+
+/** Customer concentration, top customers, and customers lost or declining vs prior year. */
+export function customerSummary(customers, totalSales, pyTotalSales) {
+  const top10 = [...customers].sort((a, b) => b.sales - a.sales).slice(0, 10);
+  const lost = customers.filter((c) => c.pySales > 0 && c.sales <= 0);
+  const lostPySales = preciseSum(lost.map((c) => c.pySales));
+  return {
+    top10,
+    top10Share: ratio(preciseSum(top10.map((c) => c.sales)), totalSales),
+    top3Share: ratio(preciseSum(top10.slice(0, 3).map((c) => c.sales)), totalSales),
+    decliners: customers
+      .filter((c) => c.pySales > 0)
+      .sort((a, b) => a.change - b.change)
+      .slice(0, 8),
+    lostCount: lost.length,
+    lostPySales,
+    lostPyShare: ratio(lostPySales, pyTotalSales),
+    activeNow: customers.filter((c) => c.sales > 0).length,
+    activePy: customers.filter((c) => c.pySales > 0).length,
+  };
+}
+
+/** Region with the most sales for each customer in the given months (customers sit in one region per year). */
+export function primaryRegion(rows, months, region) {
+  const inWindow = new Set(months);
+  const keep = inRegion(region);
+  const salesByCustomerRegion = new Map(); // customer_id -> Map(region -> sales)
+  for (const r of rows) {
+    if (!inWindow.has(r.period) || !keep(r)) continue;
+    const byRegion = salesByCustomerRegion.get(r.customer_id) || new Map();
+    byRegion.set(r.region, (byRegion.get(r.region) || 0) + r.sales);
+    salesByCustomerRegion.set(r.customer_id, byRegion);
+  }
+  return new Map(
+    [...salesByCustomerRegion].map(([id, byRegion]) => [
+      id,
+      [...byRegion].reduce((best, cur) => (cur[1] > best[1] ? cur : best))[0],
+    ]),
+  );
+}
+
+/** Receivables totals by ageing bucket and the accounts most overdue. Undated snapshot, company-wide. */
+export function receivablesSummary(arAccounts) {
+  const sum = (field) => preciseSum(arAccounts.map((r) => r[field]));
+  const overdue31 = (r) => r.d31_60 + r.d60_plus;
+  const open = sum("open");
+  const overdue31Total = sum("d31_60") + sum("d60_plus");
+  return {
+    open,
+    current: sum("current"),
+    d1_30: sum("d1_30"),
+    d31_60: sum("d31_60"),
+    d60_plus: sum("d60_plus"),
+    overdue31: overdue31Total,
+    overdue31Share: ratio(overdue31Total, open),
+    mostOverdue: [...arAccounts].sort((a, b) => overdue31(b) - overdue31(a)).slice(0, 5),
+  };
+}
+
+/** Bands used to group the many narrow stock-turn classes into a few readable ones. */
+const TURN_BANDS = [
+  ["Under 3", 0, 3],
+  ["3–6", 3, 6],
+  ["6–12", 6, 12],
+  ["12–24", 12, 24],
+  ["24–48", 24, 48],
+  ["48+", 48, Infinity],
+];
+
+/** Inventory value, slow-mover value, and value by readable stock-turn band (totals unchanged). */
+export function inventorySummary(inventoryByClass) {
+  const total = preciseSum(inventoryByClass.map((r) => r.stock_value));
+  const slow = preciseSum(
+    inventoryByClass
+      .filter((r) => r.turns_floor !== null && r.turns_floor < SLOW_MOVER_MAX_TURNS)
+      .map((r) => r.stock_value),
+  );
+  const bands = TURN_BANDS.map(([band]) => ({ band, stock_value: 0, items: 0 }));
+  const unclassified = { band: "Unclassified", stock_value: 0, items: 0 };
+  for (const r of inventoryByClass) {
+    const i =
+      r.turns_floor === null ? -1 : TURN_BANDS.findIndex(([, lo, hi]) => r.turns_floor >= lo && r.turns_floor < hi);
+    const target = i < 0 ? unclassified : bands[i];
+    target.stock_value += r.stock_value;
+    target.items += r.items;
+  }
+  return {
+    total,
+    slow,
+    slowShare: ratio(slow, total),
+    bands: (unclassified.items ? [...bands, unclassified] : bands).map((b) => ({
+      ...b,
+      share: ratio(b.stock_value, total),
+    })),
+  };
+}
+
+/** Open order book total and the part dated STALE_ORDER_MONTHS or more before the latest actuals month. */
+export function openOrderSummary(openBook, latestPeriod) {
+  const staleBefore = shiftMonths(latestPeriod, -STALE_ORDER_MONTHS);
+  const total = preciseSum(openBook.map((r) => r.amount));
+  const stale = preciseSum(openBook.filter((r) => r.period <= staleBefore).map((r) => r.amount));
+  return { total, stale, staleShare: ratio(stale, total) };
 }
 
 /**
@@ -250,23 +421,75 @@ export function reconcileView(data, win, region) {
   const tolFor = (rows) => Math.max(tol, rows * 0.005);
   const nRows = (rows) => rows.filter((r) => months.includes(r.period)).length;
   const checks = [
-    ["Product breakdown sales = KPI sales", total(data.product_month, months, "sales", region), sales, tolFor(nRows(data.product_month))],
-    ["Channel breakdown sales = KPI sales", total(data.channel_month, months, "sales", region), sales, tolFor(nRows(data.channel_month))],
-    ["Customer breakdown sales = KPI sales", total(data.customer_month, months, "sales", region), sales, tolFor(nRows(data.customer_month))],
-    ["Product breakdown margin = KPI margin", total(data.product_month, months, "margin", region), margin, tolFor(nRows(data.product_month))],
-    ["Region table sales = KPI sales", preciseSum(regionTable(data, win).filter(inRegion(region)).map((r) => r.sales)), sales, tol],
+    [
+      "Product breakdown sales = KPI sales",
+      total(data.product_month, months, "sales", region),
+      sales,
+      tolFor(nRows(data.product_month)),
+    ],
+    [
+      "Channel breakdown sales = KPI sales",
+      total(data.channel_month, months, "sales", region),
+      sales,
+      tolFor(nRows(data.channel_month)),
+    ],
+    [
+      "Customer breakdown sales = KPI sales",
+      total(data.customer_month, months, "sales", region),
+      sales,
+      tolFor(nRows(data.customer_month)),
+    ],
+    [
+      "Product breakdown margin = KPI margin",
+      total(data.product_month, months, "margin", region),
+      margin,
+      tolFor(nRows(data.product_month)),
+    ],
+    [
+      "Region table sales = KPI sales",
+      preciseSum(
+        regionTable(data, win)
+          .filter(inRegion(region))
+          .map((r) => r.sales),
+      ),
+      sales,
+      tol,
+    ],
   ];
   // The region split must add back to the total for the selection (no region lost or counted twice).
   const regions = [...new Set(data.region_month.filter(inRegion(region)).map((r) => r.region))];
-  checks.push(["Region split of sales adds up to KPI sales", preciseSum(regions.map((r) => total(data.region_month, months, "sales", r))), sales, tol]);
-  checks.push(["Region split of opex adds up to KPI opex", preciseSum(regions.map((r) => total(data.expense_month, months, "actual", r))), opex, tol]);
-  checks.push(["Region split of product sales adds up to KPI sales",
-    preciseSum(regions.map((r) => total(data.product_month, months, "sales", r))), sales, tolFor(nRows(data.product_month))]);
+  checks.push([
+    "Region split of sales adds up to KPI sales",
+    preciseSum(regions.map((r) => total(data.region_month, months, "sales", r))),
+    sales,
+    tol,
+  ]);
+  checks.push([
+    "Region split of opex adds up to KPI opex",
+    preciseSum(regions.map((r) => total(data.expense_month, months, "actual", r))),
+    opex,
+    tol,
+  ]);
+  checks.push([
+    "Region split of product sales adds up to KPI sales",
+    preciseSum(regions.map((r) => total(data.product_month, months, "sales", r))),
+    sales,
+    tolFor(nRows(data.product_month)),
+  ]);
   if (region === ALL) {
-    checks.push(["Expense account detail = KPI opex", total(data.expense_account_month, months, "actual", ALL), opex, tolFor(nRows(data.expense_account_month))]);
+    checks.push([
+      "Expense account detail = KPI opex",
+      total(data.expense_account_month, months, "actual", ALL),
+      opex,
+      tolFor(nRows(data.expense_account_month)),
+    ]);
   }
   return checks.map(([description, shown, expected, tolerance]) => ({
-    description, shown, expected, difference: shown - expected, tolerance,
+    description,
+    shown,
+    expected,
+    difference: shown - expected,
+    tolerance,
     status: Math.abs(shown - expected) <= tolerance ? "PASS" : "FAIL",
   }));
 }

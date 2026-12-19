@@ -1,0 +1,9 @@
+# Lint and format settings for the Python pipeline and tests.
+# Run:  python -m ruff check .   and   python -m ruff format .
+line-length = 120
+target-version = "py39"
+extend-exclude = ["ETL.ipynb"]
+
+[lint]
+# pycodestyle, pyflakes (unused imports/variables), import order, bugbear
+select = ["E", "F", "W", "I", "B"]

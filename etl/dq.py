@@ -6,6 +6,7 @@ that does not pass is a FAIL; ``DQReport.gate(stage)`` raises
 ``DataQualityError`` if any FAIL exists, which stops the pipeline before
 anything is published to the dashboard.
 """
+
 from __future__ import annotations
 
 import logging
@@ -113,6 +114,7 @@ class DQReport:
 # --------------------------------------------------------------------------
 # Reusable numeric helpers
 # --------------------------------------------------------------------------
+
 
 def exact_sum(values: Iterable[float]) -> float:
     """Order-independent, high-precision float sum (ignores NaN)."""

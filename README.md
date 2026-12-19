@@ -92,7 +92,7 @@ The dashboard loads 11 small pre-aggregated files instead of the 12 MB fact tabl
 
 - **Reporting month** is `YYYYMM`. It defaults to **May 2012**, the latest month that has actuals (HistoryFlag = 1 and sales recorded). **The data does not confirm that May 2012 is a closed month**, so the page says so and you can pick an earlier month. Budgets run to December 2012.
 - **Year to date / Month** switches the comparison period. Prior year means the same months one year earlier.
-- **Region filter.** Tick any combination of regions. Click a chip to include or exclude a region, double-click it to show only that region, or click a row in the region table. All headline figures, call-outs and breakdowns follow the selection.
+- **Region filter.** Click a region (in the filter bar or the region table) to show only that region. **All** returns to every region. To compare a few regions, Ctrl-click (⌘-click on Mac) to add or remove regions. All headline figures, call-outs and breakdowns follow the selection.
 - **Split charts by region.** Breaks every breakdown down by region:
   - the monthly trend becomes one small chart per region, each with its own scale;
   - product-group changes are stacked by the region that drove them;
