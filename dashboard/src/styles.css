@@ -142,3 +142,4 @@ select { font: inherit; font-size: 13px; padding: 6px 8px; border-radius: 6px; b
 
 @media (max-width: 1000px) { .multiples { grid-template-columns: 1fr 1fr; } }
 .row-off { opacity: 0.45; }
+.tbl th.num { white-space: normal; }

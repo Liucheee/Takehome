@@ -216,7 +216,7 @@ function Dashboard({ manifest, dqReport, data, checks }) {
             <table className="tbl">
               <thead><tr>
                 <th>Region</th><th className="num">Sales</th><th className="num">Budget</th><th className="num">vs budget</th>
-                <th className="num">vs prior year</th><th className="num">GM %</th><th className="num">GM vs prior year</th>
+                <th className="num">vs prior year</th><th className="num">Gross margin %</th><th className="num">Gross margin vs prior year</th>
                 <th className="num">Opex vs budget</th><th className="num">Margin after opex</th><th>Status</th>
               </tr></thead>
               <tbody>
@@ -227,7 +227,7 @@ function Dashboard({ manifest, dqReport, data, checks }) {
                     <td className="num"><Delta value={r.salesVsBudget} text={pct(r.salesVsBudget)} /></td>
                     <td className="num"><Delta value={r.salesVsPy} text={pct(r.salesVsPy)} /></td>
                     <td className="num">{pct(r.gmPct, 1, false)}</td>
-                    <td className="num"><Delta value={r.gmPct - r.pyGmPct} text={pp(r.gmPct, r.pyGmPct)} /></td>
+                    <td className="num"><Delta value={r.pyGmPct === null ? null : r.gmPct - r.pyGmPct} text={pp(r.gmPct, r.pyGmPct)} /></td>
                     <td className="num"><Delta value={r.opexVsBudget} higherIsBetter={false} text={pct(r.opexVsBudget)} /></td>
                     <td className="num">{money(r.contribution)}</td>
                     <td><StatusChip s={status(r.salesVsBudget)} /></td>
@@ -246,7 +246,7 @@ function Dashboard({ manifest, dqReport, data, checks }) {
         <Card title="Channels" subtitle={`${win.label}, ${label}${split ? ". Bars split by region." : ""}`}>
           <div className="table-scroll">
             <table className="tbl">
-              <thead><tr><th>Segment</th><th>Sales</th><th className="num">vs prior year</th><th className="num">GM %</th><th className="num">GM vs prior year</th></tr></thead>
+              <thead><tr><th>Segment</th><th>Sales</th><th className="num">vs prior year</th><th className="num">Gross margin %</th><th className="num">Gross margin vs prior year</th></tr></thead>
               <tbody>
                 {channelRows.map((c) => {
                   const [group, seg] = c.key.split("|");
@@ -260,7 +260,7 @@ function Dashboard({ manifest, dqReport, data, checks }) {
                         <span>{money(c.sales)}</span></div></td>
                       <td className="num"><Delta value={c.changePct} text={pct(c.changePct)} /></td>
                       <td className="num">{pct(c.gmPct, 1, false)}</td>
-                      <td className="num"><Delta value={c.gmPct - c.pyGmPct} text={pp(c.gmPct, c.pyGmPct)} /></td>
+                      <td className="num"><Delta value={c.pyGmPct === null ? null : c.gmPct - c.pyGmPct} text={pp(c.gmPct, c.pyGmPct)} /></td>
                     </tr>
                   );
                 })}
@@ -272,7 +272,7 @@ function Dashboard({ manifest, dqReport, data, checks }) {
 
         <Card title="Top 10 customers" subtitle={`${win.label}, ${label}. ${pct(topCustomers.reduce((s, c) => s + c.sales, 0) / k.sales, 0, false)} of sales.`}>
           <table className="tbl">
-            <thead><tr><th>Customer</th><th>Sales</th><th className="num">vs prior year</th><th className="num">GM %</th></tr></thead>
+            <thead><tr><th>Customer</th><th>Sales</th><th className="num">vs prior year</th><th className="num">Gross margin %</th></tr></thead>
             <tbody>
               {topCustomers.map((c) => (
                 <tr key={c.key}>

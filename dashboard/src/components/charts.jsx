@@ -142,7 +142,7 @@ export function ChangeBars({ t, rows, title, subtitle, nameLabel, height, split,
       {showTable ? (
         <div className="table-scroll">
           <table className="tbl">
-            <thead><tr><th>{nameLabel}</th><th className="num">Sales</th><th className="num">Prior year</th><th className="num">Change</th><th className="num">Change %</th><th className="num">GM %</th></tr></thead>
+            <thead><tr><th>{nameLabel}</th><th className="num">Sales</th><th className="num">Prior year</th><th className="num">Change</th><th className="num">Change %</th><th className="num">Gross margin %</th></tr></thead>
             <tbody>{data.map((r) => (
               <tr key={r.key}><td>{r.key}</td><td className="num">{money(r.sales)}</td><td className="num">{money(r.pySales)}</td>
                 <td className="num">{money(r.change)}</td><td className="num">{pct(r.changePct)}</td><td className="num">{pct(r.gmPct, 1, false)}</td></tr>
