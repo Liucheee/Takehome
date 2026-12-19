@@ -3,16 +3,34 @@ import { readFileSync, existsSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { preciseSum, toRecords, verifyDataset } from "./integrity.js";
 import {
-  comparisonWindow, compareBySplit, kpis, latestActualPeriod, monthlyTrend, openOrderBook, reconcileView, regionsOf,
-  toSelection, trendByRegion, ALL,
+  comparisonWindow,
+  compareBySplit,
+  kpis,
+  latestActualPeriod,
+  monthlyTrend,
+  openOrderBook,
+  reconcileView,
+  regionsOf,
+  toSelection,
+  trendByRegion,
+  ALL,
 } from "./metrics.js";
 import { regionColors, THEMES } from "../theme.js";
 
 const entry = {
-  dataset: "x", file: "x.json", rows: 2, sha256: "abc",
+  dataset: "x",
+  file: "x.json",
+  rows: 2,
+  sha256: "abc",
   control_totals: { sales: { total: 150, input_total: 150, tolerance: 0.01, source: "sales_amount" } },
 };
-const payload = { columns: ["k", "sales"], rows: [["a", 100], ["b", 50]] };
+const payload = {
+  columns: ["k", "sales"],
+  rows: [
+    ["a", 100],
+    ["b", 50],
+  ],
+};
 
 describe("browser integrity gate", () => {
   it("passes a dataset that matches manifest and input totals", () => {
@@ -21,18 +39,30 @@ describe("browser integrity gate", () => {
   });
 
   it("fails when the file was edited after the pipeline ran", () => {
-    const tampered = { ...payload, rows: [["a", 100], ["b", 60]] };
-    const failed = verifyDataset(entry, tampered, { sales_amount: 150 }, "def").filter((c) => c.status === "FAIL").map((c) => c.id);
+    const tampered = {
+      ...payload,
+      rows: [
+        ["a", 100],
+        ["b", 60],
+      ],
+    };
+    const failed = verifyDataset(entry, tampered, { sales_amount: 150 }, "def")
+      .filter((c) => c.status === "FAIL")
+      .map((c) => c.id);
     expect(failed).toEqual(["F02.x", "F04.x", "F05.x"]);
   });
 
   it("fails when manifest and input totals disagree", () => {
-    const failed = verifyDataset(entry, payload, { sales_amount: 151 }, "abc").filter((c) => c.status === "FAIL").map((c) => c.id);
+    const failed = verifyDataset(entry, payload, { sales_amount: 151 }, "abc")
+      .filter((c) => c.status === "FAIL")
+      .map((c) => c.id);
     expect(failed).toEqual(["F05.x"]);
   });
 
   it("fails on a dropped row", () => {
-    const failed = verifyDataset(entry, { ...payload, rows: [["a", 100]] }, { sales_amount: 150 }, "abc").filter((c) => c.status === "FAIL");
+    const failed = verifyDataset(entry, { ...payload, rows: [["a", 100]] }, { sales_amount: 150 }, "abc").filter(
+      (c) => c.status === "FAIL",
+    );
     expect(failed.map((c) => c.id)).toContain("F03.x");
   });
 

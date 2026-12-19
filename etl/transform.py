@@ -6,6 +6,7 @@ after joining proves that no rows were added or lost and that every measure
 total is unchanged.  Aggregations are always done *before* attaching budget so a
 region-month budget can never be repeated across many sales lines.
 """
+
 from __future__ import annotations
 
 from typing import Dict, List, Optional
@@ -42,9 +43,14 @@ def safe_join(
     measures = [m for m in (measures or []) if m in left.columns]
 
     dup = right.duplicated(right_on, keep=False)
-    report.check(STAGE, f"T01.key_unique_before_join.{name}", f"lookup key {right_on} is unique before join '{name}'",
-                 not dup.any(), duplicate_rows=int(dup.sum()),
-                 sample=right.loc[dup, right_on].head(5).astype(str).to_dict("records"))
+    report.check(
+        STAGE,
+        f"T01.key_unique_before_join.{name}",
+        f"lookup key {right_on} is unique before join '{name}'",
+        not dup.any(),
+        duplicate_rows=int(dup.sum()),
+        sample=right.loc[dup, right_on].head(5).astype(str).to_dict("records"),
+    )
     report.gate(STAGE)
 
     rename = {r: l for l, r in zip(left_on, right_on) if l != r}
@@ -56,20 +62,36 @@ def safe_join(
 
     after = {m: exact_sum(out[m].tolist()) for m in measures}
     drift = {m: after[m] - before[m] for m in measures if abs(after[m] - before[m]) > 1e-6}
-    report.check(STAGE, f"T02.rows_preserved.{name}", f"join '{name}' keeps row count ({before_rows})",
-                 len(out) == before_rows, before=before_rows, after=len(out))
-    report.check(STAGE, f"T03.totals_preserved.{name}", f"join '{name}' keeps measure totals",
-                 not drift, drift=drift)
+    report.check(
+        STAGE,
+        f"T02.rows_preserved.{name}",
+        f"join '{name}' keeps row count ({before_rows})",
+        len(out) == before_rows,
+        before=before_rows,
+        after=len(out),
+    )
+    report.check(STAGE, f"T03.totals_preserved.{name}", f"join '{name}' keeps measure totals", not drift, drift=drift)
 
     unmatched = out["_match"] == "left_only"
     unmatched_value = exact_sum(out.loc[unmatched, measures[0]].tolist()) if measures else None
     if expect_unmatched:
-        report.check(STAGE, f"T04.spine_join.{name}", f"spine join '{name}' (unmatched spine rows are expected)",
-                     True, unmatched_rows=int(unmatched.sum()))
+        report.check(
+            STAGE,
+            f"T04.spine_join.{name}",
+            f"spine join '{name}' (unmatched spine rows are expected)",
+            True,
+            unmatched_rows=int(unmatched.sum()),
+        )
     else:
-        report.check(STAGE, f"T04.all_matched.{name}", f"every row finds a match in join '{name}'",
-                     not unmatched.any(), severity="warning", unmatched_rows=int(unmatched.sum()),
-                     unmatched_value=unmatched_value)
+        report.check(
+            STAGE,
+            f"T04.all_matched.{name}",
+            f"every row finds a match in join '{name}'",
+            not unmatched.any(),
+            severity="warning",
+            unmatched_rows=int(unmatched.sum()),
+            unmatched_value=unmatched_value,
+        )
     report.gate(STAGE)
 
     out = out.drop(columns="_match")
@@ -82,36 +104,86 @@ def safe_join(
 # Builders
 # --------------------------------------------------------------------------
 
+
 def _enrich_sales_lines(t: Dict[str, pd.DataFrame], report: DQReport) -> pd.DataFrame:
     f = t["FactTable"]
     lines = f[f["row_class"] == "invoiced"][
-        ["period", "Region", "CustKey", "Item-Branch Key",
-         "Sales Amount", "Sales Cost Amount", "Sales Margin Amount", "Sales Quantity"]
-    ].rename(columns={
-        "Region": "region", "CustKey": "customer_id",
-        "Sales Amount": "sales", "Sales Cost Amount": "cost",
-        "Sales Margin Amount": "margin", "Sales Quantity": "qty",
-    })
+        [
+            "period",
+            "Region",
+            "CustKey",
+            "Item-Branch Key",
+            "Sales Amount",
+            "Sales Cost Amount",
+            "Sales Margin Amount",
+            "Sales Quantity",
+        ]
+    ].rename(
+        columns={
+            "Region": "region",
+            "CustKey": "customer_id",
+            "Sales Amount": "sales",
+            "Sales Cost Amount": "cost",
+            "Sales Margin Amount": "margin",
+            "Sales Quantity": "qty",
+        }
+    )
     m = ["sales", "cost", "margin", "qty"]
 
     # Product hierarchy
-    lines = safe_join(lines, t["ItemBranchMaster"], left_on=["Item-Branch Key"], right_on=["Item-Branch Key"],
-                      name="sales_to_item_branch", report=report, measures=m)
-    lines = safe_join(lines, t["ItemMaster"][["Short Name", "Product Group"]], left_on=["Short Name"],
-                      right_on=["Short Name"], name="item_branch_to_item", report=report, measures=m)
-    lines = safe_join(lines, t["ProductGroupMaster"], left_on=["Product Group"], right_on=["Product Group"],
-                      name="item_to_product_group", report=report, measures=m,
-                      fill={"Product Group Desc": UNMAPPED})
+    lines = safe_join(
+        lines,
+        t["ItemBranchMaster"],
+        left_on=["Item-Branch Key"],
+        right_on=["Item-Branch Key"],
+        name="sales_to_item_branch",
+        report=report,
+        measures=m,
+    )
+    lines = safe_join(
+        lines,
+        t["ItemMaster"][["Short Name", "Product Group"]],
+        left_on=["Short Name"],
+        right_on=["Short Name"],
+        name="item_branch_to_item",
+        report=report,
+        measures=m,
+    )
+    lines = safe_join(
+        lines,
+        t["ProductGroupMaster"],
+        left_on=["Product Group"],
+        right_on=["Product Group"],
+        name="item_to_product_group",
+        report=report,
+        measures=m,
+        fill={"Product Group Desc": UNMAPPED},
+    )
 
     # Customer -> channel
     cust = t["CustomerMaster"][["Address Number", "Segment"]]
-    lines = safe_join(lines, cust, left_on=["customer_id"], right_on=["Address Number"],
-                      name="sales_to_customer", report=report, measures=m)
-    lines = safe_join(lines, t["ChannelMaster"], left_on=["Segment"], right_on=["Segment"],
-                      name="customer_to_channel", report=report, measures=m,
-                      fill={"SegmentDesc": UNMAPPED, "SegmentGroup": UNMAPPED})
-    return lines.rename(columns={"Product Group Desc": "product_group", "SegmentDesc": "segment",
-                                 "SegmentGroup": "segment_group"})
+    lines = safe_join(
+        lines,
+        cust,
+        left_on=["customer_id"],
+        right_on=["Address Number"],
+        name="sales_to_customer",
+        report=report,
+        measures=m,
+    )
+    lines = safe_join(
+        lines,
+        t["ChannelMaster"],
+        left_on=["Segment"],
+        right_on=["Segment"],
+        name="customer_to_channel",
+        report=report,
+        measures=m,
+        fill={"SegmentDesc": UNMAPPED, "SegmentGroup": UNMAPPED},
+    )
+    return lines.rename(
+        columns={"Product Group Desc": "product_group", "SegmentDesc": "segment", "SegmentGroup": "segment_group"}
+    )
 
 
 def _agg(df: pd.DataFrame, by: List[str], measures: Dict[str, str]) -> pd.DataFrame:
@@ -122,8 +194,14 @@ def build_calendar(t: Dict[str, pd.DataFrame], report: DQReport) -> pd.DataFrame
     cal = t["Calendar"][["period", "Fiscal Year", "Fiscal Quarter", "FiscalMonth", "FiscalMonthNum"]]
     hf = t["HistoryFlag"][["period", "_HistoryFlag"]]
     cal = safe_join(cal, hf, left_on=["period"], right_on=["period"], name="calendar_to_history_flag", report=report)
-    cal = cal.rename(columns={"Fiscal Year": "fiscal_year", "Fiscal Quarter": "fiscal_quarter",
-                              "FiscalMonth": "month_label", "FiscalMonthNum": "month_num"})
+    cal = cal.rename(
+        columns={
+            "Fiscal Year": "fiscal_year",
+            "Fiscal Quarter": "fiscal_quarter",
+            "FiscalMonth": "month_label",
+            "FiscalMonthNum": "month_num",
+        }
+    )
     cal["has_actuals"] = cal["_HistoryFlag"] == "1"
     cal["fiscal_year"] = cal["fiscal_year"].astype(int)
     cal["fiscal_quarter"] = cal["fiscal_quarter"].astype(int)
@@ -135,19 +213,45 @@ def build_region_month(t: Dict[str, pd.DataFrame], lines: pd.DataFrame, report: 
     # Spine = Budget, which validation proved has exactly one row per region x month.
     spine = t["Budget"][["period", "region", "Budget Amount"]].rename(columns={"Budget Amount": "budget"})
 
-    sales = _agg(lines, ["period", "region"], dict(sales=("sales", "sum"), cost=("cost", "sum"),
-                                                    margin=("margin", "sum"), qty=("qty", "sum"),
-                                                    lines=("sales", "size")))
+    sales = _agg(
+        lines,
+        ["period", "region"],
+        dict(
+            sales=("sales", "sum"),
+            cost=("cost", "sum"),
+            margin=("margin", "sum"),
+            qty=("qty", "sum"),
+            lines=("sales", "size"),
+        ),
+    )
     f = t["FactTable"]
     opn = f[f["row_class"] == "open"].rename(columns={"Region": "region"})
-    opn = _agg(opn, ["period", "region"], dict(open_orders=("Open Order Amount", "sum"),
-                                                open_lines=("Open Order Amount", "size")))
+    opn = _agg(
+        opn,
+        ["period", "region"],
+        dict(open_orders=("Open Order Amount", "sum"), open_lines=("Open Order Amount", "size")),
+    )
 
-    out = safe_join(spine, sales, left_on=["period", "region"], right_on=["period", "region"],
-                    name="budget_spine_to_sales", report=report, measures=["budget"], expect_unmatched=True)
-    out = safe_join(out, opn, left_on=["period", "region"], right_on=["period", "region"],
-                    name="budget_spine_to_open_orders", report=report, measures=["budget", "sales"],
-                    expect_unmatched=True)
+    out = safe_join(
+        spine,
+        sales,
+        left_on=["period", "region"],
+        right_on=["period", "region"],
+        name="budget_spine_to_sales",
+        report=report,
+        measures=["budget"],
+        expect_unmatched=True,
+    )
+    out = safe_join(
+        out,
+        opn,
+        left_on=["period", "region"],
+        right_on=["period", "region"],
+        name="budget_spine_to_open_orders",
+        report=report,
+        measures=["budget", "sales"],
+        expect_unmatched=True,
+    )
     num = ["sales", "cost", "margin", "qty", "lines", "open_orders", "open_lines"]
     out[num] = out[num].fillna(0)
     out[["lines", "open_lines"]] = out[["lines", "open_lines"]].astype(int)
@@ -158,46 +262,118 @@ def build_expenses(t: Dict[str, pd.DataFrame], report: DQReport) -> pd.DataFrame
     e = t["Expenses"][["period", "region", "Account", "ExpenseActual", "ExpenseBudget"]]
     m = ["ExpenseActual", "ExpenseBudget"]
     grp = t["AccountMaster"][["Account", "AccountGroup"]]
-    e = safe_join(e, grp, left_on=["Account"], right_on=["Account"], name="expense_to_account", report=report, measures=m)
-    e = safe_join(e, t["AccountGroupMaster"], left_on=["AccountGroup"], right_on=["AccountGroup"],
-                  name="account_to_account_group", report=report, measures=m, fill={"AccountGroupDesc": UNMAPPED})
-    e = safe_join(e, t["Accounts"], left_on=["Account"], right_on=["Account"],
-                  name="expense_to_account_desc", report=report, measures=m, fill={"AccountDesc": UNMAPPED})
-    by_group = _agg(e, ["period", "region", "AccountGroupDesc"],
-                    dict(actual=("ExpenseActual", "sum"), budget=("ExpenseBudget", "sum")))
+    e = safe_join(
+        e, grp, left_on=["Account"], right_on=["Account"], name="expense_to_account", report=report, measures=m
+    )
+    e = safe_join(
+        e,
+        t["AccountGroupMaster"],
+        left_on=["AccountGroup"],
+        right_on=["AccountGroup"],
+        name="account_to_account_group",
+        report=report,
+        measures=m,
+        fill={"AccountGroupDesc": UNMAPPED},
+    )
+    e = safe_join(
+        e,
+        t["Accounts"],
+        left_on=["Account"],
+        right_on=["Account"],
+        name="expense_to_account_desc",
+        report=report,
+        measures=m,
+        fill={"AccountDesc": UNMAPPED},
+    )
+    by_group = _agg(
+        e,
+        ["period", "region", "AccountGroupDesc"],
+        dict(actual=("ExpenseActual", "sum"), budget=("ExpenseBudget", "sum")),
+    )
     by_group = by_group.rename(columns={"AccountGroupDesc": "account_group"})
-    by_account = _agg(e, ["period", "AccountGroupDesc", "AccountDesc"],
-                      dict(actual=("ExpenseActual", "sum"), budget=("ExpenseBudget", "sum")))
+    by_account = _agg(
+        e,
+        ["period", "AccountGroupDesc", "AccountDesc"],
+        dict(actual=("ExpenseActual", "sum"), budget=("ExpenseBudget", "sum")),
+    )
     by_account = by_account.rename(columns={"AccountGroupDesc": "account_group", "AccountDesc": "account"})
     return by_group, by_account
 
 
 def build_customers(t: Dict[str, pd.DataFrame], report: DQReport) -> pd.DataFrame:
     cm = t["CustomerMaster"][["Address Number", "Customer", "Segment", "Sales Rep", "Business Family"]]
-    cm = safe_join(cm, t["ChannelMaster"], left_on=["Segment"], right_on=["Segment"], name="customer_dim_to_channel",
-                   report=report, fill={"SegmentDesc": UNMAPPED, "SegmentGroup": UNMAPPED})
-    cm = safe_join(cm, t["SalesRepMaster"], left_on=["Sales Rep"], right_on=["Sales Rep"], name="customer_dim_to_rep",
-                   report=report, fill={"Sales Rep Name": UNMAPPED})
-    return cm.rename(columns={"Address Number": "customer_id", "Customer": "name", "SegmentDesc": "segment",
-                              "SegmentGroup": "segment_group", "Sales Rep Name": "sales_rep",
-                              "Business Family": "business_family"})[
-        ["customer_id", "name", "segment", "segment_group", "sales_rep", "business_family"]
-    ].sort_values("customer_id").reset_index(drop=True)
+    cm = safe_join(
+        cm,
+        t["ChannelMaster"],
+        left_on=["Segment"],
+        right_on=["Segment"],
+        name="customer_dim_to_channel",
+        report=report,
+        fill={"SegmentDesc": UNMAPPED, "SegmentGroup": UNMAPPED},
+    )
+    cm = safe_join(
+        cm,
+        t["SalesRepMaster"],
+        left_on=["Sales Rep"],
+        right_on=["Sales Rep"],
+        name="customer_dim_to_rep",
+        report=report,
+        fill={"Sales Rep Name": UNMAPPED},
+    )
+    return (
+        cm.rename(
+            columns={
+                "Address Number": "customer_id",
+                "Customer": "name",
+                "SegmentDesc": "segment",
+                "SegmentGroup": "segment_group",
+                "Sales Rep Name": "sales_rep",
+                "Business Family": "business_family",
+            }
+        )[["customer_id", "name", "segment", "segment_group", "sales_rep", "business_family"]]
+        .sort_values("customer_id")
+        .reset_index(drop=True)
+    )
 
 
 def build_ar(t: Dict[str, pd.DataFrame], customers: pd.DataFrame, report: DQReport) -> pd.DataFrame:
     """AR at AR-account grain (ARSummary), named via CustomerMap -> CustomerMaster."""
-    ar = t["ARSummary"].rename(columns={"ARCurrent": "current", "AR1-30": "d1_30", "AR31-60": "d31_60",
-                                        "AR60+": "d60_plus", "AROpen": "open", "ARSalesPerDay": "sales_per_day"})
+    ar = t["ARSummary"].rename(
+        columns={
+            "ARCurrent": "current",
+            "AR1-30": "d1_30",
+            "AR31-60": "d31_60",
+            "AR60+": "d60_plus",
+            "AROpen": "open",
+            "ARSalesPerDay": "sales_per_day",
+        }
+    )
     m = ["open", "current", "d1_30", "d31_60", "d60_plus"]
-    ar = safe_join(ar, t["CustomerMap"], left_on=["CustKeyAR"], right_on=["CustKeyAR"], name="ar_to_customer_map",
-                   report=report, measures=m)
-    ar = safe_join(ar, customers[["customer_id", "name", "segment"]], left_on=["CustKey"], right_on=["customer_id"],
-                   name="ar_to_customer", report=report, measures=m,
-                   fill={"name": UNMAPPED, "segment": UNMAPPED})
-    return ar[["CustKeyAR", "CustKey", "name", "segment"] + m + ["sales_per_day"]].rename(
-        columns={"CustKeyAR": "ar_account", "CustKey": "customer_id"}
-    ).sort_values("open", ascending=False).reset_index(drop=True)
+    ar = safe_join(
+        ar,
+        t["CustomerMap"],
+        left_on=["CustKeyAR"],
+        right_on=["CustKeyAR"],
+        name="ar_to_customer_map",
+        report=report,
+        measures=m,
+    )
+    ar = safe_join(
+        ar,
+        customers[["customer_id", "name", "segment"]],
+        left_on=["CustKey"],
+        right_on=["customer_id"],
+        name="ar_to_customer",
+        report=report,
+        measures=m,
+        fill={"name": UNMAPPED, "segment": UNMAPPED},
+    )
+    return (
+        ar[["CustKeyAR", "CustKey", "name", "segment"] + m + ["sales_per_day"]]
+        .rename(columns={"CustKeyAR": "ar_account", "CustKey": "customer_id"})
+        .sort_values("open", ascending=False)
+        .reset_index(drop=True)
+    )
 
 
 def build_inventory(t: Dict[str, pd.DataFrame]) -> Dict[str, pd.DataFrame]:
@@ -206,9 +382,11 @@ def build_inventory(t: Dict[str, pd.DataFrame]) -> Dict[str, pd.DataFrame]:
     inv["turns_class"] = inv["ClassTurns"].fillna("Unclassified")
     # numeric lower bound of the turns band, used for sorting / slow-mover flag
     inv["turns_floor"] = pd.to_numeric(inv["turns_class"].str.extract(r"^(\d+)")[0], errors="coerce")
-    by_class = _agg(inv, ["turns_class", "turns_floor"], dict(items=("Line Desc 1", "size"),
-                                                              stock_units=("StockOH", "sum"),
-                                                              stock_value=("stock_value", "sum")))
+    by_class = _agg(
+        inv,
+        ["turns_class", "turns_floor"],
+        dict(items=("Line Desc 1", "size"), stock_units=("StockOH", "sum"), stock_value=("stock_value", "sum")),
+    )
     by_class = by_class.sort_values("turns_floor", na_position="last").reset_index(drop=True)
     slow = inv[(inv["turns_floor"] < 3) & (inv["stock_value"] > 0)].nlargest(15, "stock_value")
     slow = slow.rename(columns={"Line Desc 1": "item", "StockOH": "stock_units", "ThroughputQty": "throughput_qty"})[

@@ -58,21 +58,38 @@ export function verifyDataset(entry, payload, inputTotals, checksumHex) {
     checks.push({ id: `${id}.${entry.dataset}`, description, status: passed ? "PASS" : "FAIL", details });
 
   if (checksumHex === null) {
-    checks.push({ id: `F02.${entry.dataset}`, description: "checksum (browser has no WebCrypto here)", status: "WARN", details: {} });
+    checks.push({
+      id: `F02.${entry.dataset}`,
+      description: "checksum (browser has no WebCrypto here)",
+      status: "WARN",
+      details: {},
+    });
   } else if (checksumHex !== undefined) {
-    add("F02", `${entry.file} checksum matches pipeline`, checksumHex === entry.sha256, { expected: entry.sha256, actual: checksumHex });
+    add("F02", `${entry.file} checksum matches pipeline`, checksumHex === entry.sha256, {
+      expected: entry.sha256,
+      actual: checksumHex,
+    });
   }
-  add("F03", `${entry.file} row count matches manifest`, payload.rows.length === entry.rows, { expected: entry.rows, actual: payload.rows.length });
+  add("F03", `${entry.file} row count matches manifest`, payload.rows.length === entry.rows, {
+    expected: entry.rows,
+    actual: payload.rows.length,
+  });
 
   for (const [column, ct] of Object.entries(entry.control_totals || {})) {
     const idx = payload.columns.indexOf(column);
     const total = idx < 0 ? NaN : preciseSum(payload.rows.map((r) => r[idx]));
     const tol = ct.tolerance;
-    add("F04", `${entry.dataset}.${column} re-summed in browser = manifest total`, Math.abs(total - ct.total) <= tol,
-      { browser_total: total, manifest_total: ct.total, tolerance: tol });
+    add("F04", `${entry.dataset}.${column} re-summed in browser = manifest total`, Math.abs(total - ct.total) <= tol, {
+      browser_total: total,
+      manifest_total: ct.total,
+      tolerance: tol,
+    });
     const input = inputTotals[ct.source];
-    add("F05", `${entry.dataset}.${column} = input ${ct.source} from raw CSVs`, Math.abs(total - input) <= tol,
-      { browser_total: total, input_total: input, tolerance: tol });
+    add("F05", `${entry.dataset}.${column} = input ${ct.source} from raw CSVs`, Math.abs(total - input) <= tol, {
+      browser_total: total,
+      input_total: input,
+      tolerance: tol,
+    });
   }
   return checks;
 }
@@ -94,16 +111,36 @@ export async function loadVerifiedData(base = "/data") {
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     manifest = await res.json();
   } catch (e) {
-    const f = { id: "F00.manifest", description: "manifest.json could be loaded (has the pipeline been run?)", status: "FAIL", details: { error: String(e) } };
+    const f = {
+      id: "F00.manifest",
+      description: "manifest.json could be loaded (has the pipeline been run?)",
+      status: "FAIL",
+      details: { error: String(e) },
+    };
     throw new IntegrityError([f], [f]);
   }
 
-  checks.push({ id: "F01.manifest_status", description: "pipeline manifest status is PASSED",
-    status: manifest.status === "PASSED" ? "PASS" : "FAIL", details: { status: manifest.status } });
+  checks.push({
+    id: "F01.manifest_status",
+    description: "pipeline manifest status is PASSED",
+    status: manifest.status === "PASSED" ? "PASS" : "FAIL",
+    details: { status: manifest.status },
+  });
 
   const results = await Promise.all(
-    manifest.datasets.map((entry) => fetchVerified(base, entry, manifest.input_control_totals)
-      .catch((e) => ({ payload: null, checks: [{ id: `F02.${entry.dataset}`, description: `${entry.file} could be loaded`, status: "FAIL", details: { error: String(e) } }] })))
+    manifest.datasets.map((entry) =>
+      fetchVerified(base, entry, manifest.input_control_totals).catch((e) => ({
+        payload: null,
+        checks: [
+          {
+            id: `F02.${entry.dataset}`,
+            description: `${entry.file} could be loaded`,
+            status: "FAIL",
+            details: { error: String(e) },
+          },
+        ],
+      })),
+    ),
   );
 
   // pipeline DQ report: verify its checksum and its own status
@@ -113,11 +150,20 @@ export async function loadVerifiedData(base = "/data") {
     const buffer = await res.arrayBuffer();
     const checksum = await sha256Hex(buffer);
     dqReport = JSON.parse(new TextDecoder().decode(buffer));
-    checks.push({ id: "F01.dq_report", description: "pipeline DQ report is intact and PASSED",
-      status: (checksum === null || checksum === manifest.dq_report.sha256) && dqReport.status === "PASSED" ? "PASS" : "FAIL",
-      details: { status: dqReport.status } });
+    checks.push({
+      id: "F01.dq_report",
+      description: "pipeline DQ report is intact and PASSED",
+      status:
+        (checksum === null || checksum === manifest.dq_report.sha256) && dqReport.status === "PASSED" ? "PASS" : "FAIL",
+      details: { status: dqReport.status },
+    });
   } catch (e) {
-    checks.push({ id: "F01.dq_report", description: "pipeline DQ report could be loaded", status: "FAIL", details: { error: String(e) } });
+    checks.push({
+      id: "F01.dq_report",
+      description: "pipeline DQ report could be loaded",
+      status: "FAIL",
+      details: { error: String(e) },
+    });
   }
 
   const data = {};

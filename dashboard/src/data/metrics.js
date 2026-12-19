@@ -16,7 +16,10 @@ export function latestActualPeriod(calendar, regionMonth) {
 
 export function actualPeriods(calendar, regionMonth) {
   const withSales = new Set(regionMonth.filter((r) => r.lines > 0).map((r) => r.period));
-  return calendar.filter((c) => c.has_actuals && withSales.has(c.period)).map((c) => c.period).sort();
+  return calendar
+    .filter((c) => c.has_actuals && withSales.has(c.period))
+    .map((c) => c.period)
+    .sort();
 }
 
 /** Current and prior-year comparison months for a selected month and mode ('ytd' | 'month'). */
@@ -24,12 +27,16 @@ export function comparisonWindow(calendar, period, mode) {
   const sel = calendar.find((c) => c.period === period);
   const pick = (year) =>
     calendar
-      .filter((c) => c.fiscal_year === year && (mode === "ytd" ? c.month_num <= sel.month_num : c.month_num === sel.month_num))
+      .filter(
+        (c) =>
+          c.fiscal_year === year && (mode === "ytd" ? c.month_num <= sel.month_num : c.month_num === sel.month_num),
+      )
       .map((c) => c.period);
   const cur = pick(sel.fiscal_year);
   const py = pick(sel.fiscal_year - 1);
   const label = mode === "ytd" ? `YTD ${sel.month_label} ${sel.fiscal_year}` : `${sel.month_label} ${sel.fiscal_year}`;
-  const pyLabel = mode === "ytd" ? `YTD ${sel.month_label} ${sel.fiscal_year - 1}` : `${sel.month_label} ${sel.fiscal_year - 1}`;
+  const pyLabel =
+    mode === "ytd" ? `YTD ${sel.month_label} ${sel.fiscal_year - 1}` : `${sel.month_label} ${sel.fiscal_year - 1}`;
   return { cur, py, label, pyLabel, hasPy: py.length === cur.length && py.length > 0 };
 }
 
@@ -87,13 +94,18 @@ export function kpis(data, win, region) {
   const opexBudget = e(win.cur, "budget");
   const pyOpex = e(win.py, "actual");
   return {
-    sales, pySales, budget,
+    sales,
+    pySales,
+    budget,
     salesVsBudget: pct(sales, budget),
     salesVsPy: pct(sales, pySales),
-    margin, pyMargin,
+    margin,
+    pyMargin,
     gmPct: ratio(margin, sales),
     pyGmPct: ratio(pyMargin, pySales),
-    opex, opexBudget, pyOpex,
+    opex,
+    opexBudget,
+    pyOpex,
     opexVsBudget: pct(opex, opexBudget),
     contribution: margin - opex,
     pyContribution: pyMargin - pyOpex,
@@ -172,20 +184,35 @@ export function expenseByGroup(data, win, region) {
   const fields = ["actual", "budget"];
   const cur = groupTotals(data.expense_month, win.cur, (r) => r.account_group, fields, region);
   const py = groupTotals(data.expense_month, win.py, (r) => r.account_group, ["actual"], region);
-  return [...cur].map(([group, v]) => ({
-    group, actual: v.actual, budget: v.budget, variance: v.actual - v.budget,
-    variancePct: pct(v.actual, v.budget), pyActual: py.get(group)?.actual ?? 0,
-  })).sort((a, b) => b.actual - a.actual);
+  return [...cur]
+    .map(([group, v]) => ({
+      group,
+      actual: v.actual,
+      budget: v.budget,
+      variance: v.actual - v.budget,
+      variancePct: pct(v.actual, v.budget),
+      pyActual: py.get(group)?.actual ?? 0,
+    }))
+    .sort((a, b) => b.actual - a.actual);
 }
 
 /** Account-level overspends (all regions; account detail is not split by region in the pipeline). */
 export function expenseAccounts(data, win) {
   const fields = ["actual", "budget"];
   const cur = groupTotals(data.expense_account_month, win.cur, (r) => `${r.account_group}|${r.account}`, fields, ALL);
-  return [...cur].map(([k, v]) => {
-    const [group, account] = k.split("|");
-    return { group, account, actual: v.actual, budget: v.budget, variance: v.actual - v.budget, variancePct: pct(v.actual, v.budget) };
-  }).sort((a, b) => b.variance - a.variance);
+  return [...cur]
+    .map(([k, v]) => {
+      const [group, account] = k.split("|");
+      return {
+        group,
+        account,
+        actual: v.actual,
+        budget: v.budget,
+        variance: v.actual - v.budget,
+        variancePct: pct(v.actual, v.budget),
+      };
+    })
+    .sort((a, b) => b.variance - a.variance);
 }
 
 /** Open order amount by order month; each row also carries one field per region (for the split view). */
@@ -250,23 +277,75 @@ export function reconcileView(data, win, region) {
   const tolFor = (rows) => Math.max(tol, rows * 0.005);
   const nRows = (rows) => rows.filter((r) => months.includes(r.period)).length;
   const checks = [
-    ["Product breakdown sales = KPI sales", total(data.product_month, months, "sales", region), sales, tolFor(nRows(data.product_month))],
-    ["Channel breakdown sales = KPI sales", total(data.channel_month, months, "sales", region), sales, tolFor(nRows(data.channel_month))],
-    ["Customer breakdown sales = KPI sales", total(data.customer_month, months, "sales", region), sales, tolFor(nRows(data.customer_month))],
-    ["Product breakdown margin = KPI margin", total(data.product_month, months, "margin", region), margin, tolFor(nRows(data.product_month))],
-    ["Region table sales = KPI sales", preciseSum(regionTable(data, win).filter(inRegion(region)).map((r) => r.sales)), sales, tol],
+    [
+      "Product breakdown sales = KPI sales",
+      total(data.product_month, months, "sales", region),
+      sales,
+      tolFor(nRows(data.product_month)),
+    ],
+    [
+      "Channel breakdown sales = KPI sales",
+      total(data.channel_month, months, "sales", region),
+      sales,
+      tolFor(nRows(data.channel_month)),
+    ],
+    [
+      "Customer breakdown sales = KPI sales",
+      total(data.customer_month, months, "sales", region),
+      sales,
+      tolFor(nRows(data.customer_month)),
+    ],
+    [
+      "Product breakdown margin = KPI margin",
+      total(data.product_month, months, "margin", region),
+      margin,
+      tolFor(nRows(data.product_month)),
+    ],
+    [
+      "Region table sales = KPI sales",
+      preciseSum(
+        regionTable(data, win)
+          .filter(inRegion(region))
+          .map((r) => r.sales),
+      ),
+      sales,
+      tol,
+    ],
   ];
   // The region split must add back to the total for the selection (no region lost or counted twice).
   const regions = [...new Set(data.region_month.filter(inRegion(region)).map((r) => r.region))];
-  checks.push(["Region split of sales adds up to KPI sales", preciseSum(regions.map((r) => total(data.region_month, months, "sales", r))), sales, tol]);
-  checks.push(["Region split of opex adds up to KPI opex", preciseSum(regions.map((r) => total(data.expense_month, months, "actual", r))), opex, tol]);
-  checks.push(["Region split of product sales adds up to KPI sales",
-    preciseSum(regions.map((r) => total(data.product_month, months, "sales", r))), sales, tolFor(nRows(data.product_month))]);
+  checks.push([
+    "Region split of sales adds up to KPI sales",
+    preciseSum(regions.map((r) => total(data.region_month, months, "sales", r))),
+    sales,
+    tol,
+  ]);
+  checks.push([
+    "Region split of opex adds up to KPI opex",
+    preciseSum(regions.map((r) => total(data.expense_month, months, "actual", r))),
+    opex,
+    tol,
+  ]);
+  checks.push([
+    "Region split of product sales adds up to KPI sales",
+    preciseSum(regions.map((r) => total(data.product_month, months, "sales", r))),
+    sales,
+    tolFor(nRows(data.product_month)),
+  ]);
   if (region === ALL) {
-    checks.push(["Expense account detail = KPI opex", total(data.expense_account_month, months, "actual", ALL), opex, tolFor(nRows(data.expense_account_month))]);
+    checks.push([
+      "Expense account detail = KPI opex",
+      total(data.expense_account_month, months, "actual", ALL),
+      opex,
+      tolFor(nRows(data.expense_account_month)),
+    ]);
   }
   return checks.map(([description, shown, expected, tolerance]) => ({
-    description, shown, expected, difference: shown - expected, tolerance,
+    description,
+    shown,
+    expected,
+    difference: shown - expected,
+    tolerance,
     status: Math.abs(shown - expected) <= tolerance ? "PASS" : "FAIL",
   }));
 }

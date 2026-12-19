@@ -9,6 +9,7 @@ Control totals are taken here, from the raw text, *before* any cleaning.
 They are the "input totals" every later stage must reconcile back to.
 No business rules are applied in this step.
 """
+
 from __future__ import annotations
 
 import csv
@@ -39,8 +40,7 @@ def _check_field_counts(path: Path) -> None:
         width = len(next(reader))
         for line_no, row in enumerate(reader, start=2):
             if len(row) != width:
-                raise pd.errors.ParserError(
-                    f"line {line_no}: expected {width} fields, found {len(row)}")
+                raise pd.errors.ParserError(f"line {line_no}: expected {width} fields, found {len(row)}")
 
 
 def read_raw(path: Path) -> pd.DataFrame:
@@ -48,9 +48,9 @@ def read_raw(path: Path) -> pd.DataFrame:
     return pd.read_csv(
         path,
         dtype=str,
-        index_col=False,         # never infer an index from a row with extra fields
-        keep_default_na=False,   # do not turn '', 'NA', 'null' ... into NaN
-        na_values=[NA_TOKEN],    # only \N is missing
+        index_col=False,  # never infer an index from a row with extra fields
+        keep_default_na=False,  # do not turn '', 'NA', 'null' ... into NaN
+        na_values=[NA_TOKEN],  # only \N is missing
         encoding="utf-8",
     )
 
@@ -103,15 +103,22 @@ def extract(data_dir: Path, report: DQReport) -> Tuple[Dict[str, pd.DataFrame], 
             parse_error = None
         except (pd.errors.ParserError, UnicodeDecodeError) as exc:
             parse_error = str(exc).strip()
-        report.check(STAGE, f"E01.parse.{name}", f"{spec.file} parses as UTF-8 CSV with consistent field counts",
-                     parse_error is None, error=parse_error)
+        report.check(
+            STAGE,
+            f"E01.parse.{name}",
+            f"{spec.file} parses as UTF-8 CSV with consistent field counts",
+            parse_error is None,
+            error=parse_error,
+        )
         if parse_error is not None:
             continue
         raw[name] = df
         files[name] = {"file": spec.file, "sha256": _sha256(path), "rows": len(df), "columns": list(df.columns)}
 
         report.check(
-            STAGE, f"E02.columns.{name}", f"{spec.file} has exactly the contracted columns",
+            STAGE,
+            f"E02.columns.{name}",
+            f"{spec.file} has exactly the contracted columns",
             list(df.columns) == spec.columns,
             missing=[c for c in spec.columns if c not in df.columns],
             unexpected=[c for c in df.columns if c not in spec.columns],
@@ -119,9 +126,13 @@ def extract(data_dir: Path, report: DQReport) -> Tuple[Dict[str, pd.DataFrame], 
         # A changed row count does not by itself make the output wrong (totals are
         # reconciled later), so it is a warning rather than a blocker.
         report.check(
-            STAGE, f"E03.row_count.{name}", f"{spec.file} row count matches DATA_FILES.md",
-            len(df) == spec.expected_rows, severity="warning",
-            expected=spec.expected_rows, actual=len(df),
+            STAGE,
+            f"E03.row_count.{name}",
+            f"{spec.file} row count matches DATA_FILES.md",
+            len(df) == spec.expected_rows,
+            severity="warning",
+            expected=spec.expected_rows,
+            actual=len(df),
         )
 
     report.gate(STAGE)

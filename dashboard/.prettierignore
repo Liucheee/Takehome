@@ -1,0 +1,5 @@
+public/data/
+public/data.staging/
+public/data.previous/
+dist/
+package-lock.json

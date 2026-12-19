@@ -12,7 +12,19 @@ class FailClosed extends React.Component {
   }
   render() {
     if (this.state.error) {
-      return <IntegrityFailure error={{ failures: [{ id: "F99.render", description: "dashboard failed to render", details: { error: String(this.state.error) } }] }} />;
+      return (
+        <IntegrityFailure
+          error={{
+            failures: [
+              {
+                id: "F99.render",
+                description: "dashboard failed to render",
+                details: { error: String(this.state.error) },
+              },
+            ],
+          }}
+        />
+      );
     }
     return this.props.children;
   }
@@ -23,5 +35,5 @@ createRoot(document.getElementById("root")).render(
     <FailClosed>
       <App />
     </FailClosed>
-  </React.StrictMode>
+  </React.StrictMode>,
 );
