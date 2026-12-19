@@ -24,7 +24,7 @@ export function pct(v, digits = 1, signed = true) {
 export function pp(a, b) {
   if (a === null || b === null || a === undefined || b === undefined) return "–";
   const d = (a - b) * 100;
-  return `${d > 0 ? "+" : ""}${d.toFixed(1).replace("-", "−")} pp`;
+  return `${d > 0 ? "+" : ""}${d.toFixed(1).replace("-", "−")}%`; // difference between two percentages
 }
 
 /**

@@ -451,7 +451,7 @@ function buildAttention({ k, win, regionsTbl, products, opexAccounts, openTotal,
     }
     const gmDrop = [...inSel].filter((r) => r.pyGmPct !== null).sort((a, b) => (a.gmPct - a.pyGmPct) - (b.gmPct - b.pyGmPct))[0];
     if (gmDrop && gmDrop.gmPct < gmDrop.pyGmPct) {
-      out.push({ s: { level: "warning", icon: "!", label: "Watch" }, text: `${gmDrop.region} gross margin fell ${pp(gmDrop.gmPct, gmDrop.pyGmPct)} to ${pct(gmDrop.gmPct, 1, false)}.` });
+      out.push({ s: { level: "warning", icon: "!", label: "Watch" }, text: `${gmDrop.region} gross margin fell from ${pct(gmDrop.pyGmPct, 1, false)} to ${pct(gmDrop.gmPct, 1, false)} (${pp(gmDrop.gmPct, gmDrop.pyGmPct)}).` });
     }
   }
   const gm = k.gmPct - k.pyGmPct;
