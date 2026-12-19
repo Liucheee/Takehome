@@ -216,7 +216,7 @@ function Dashboard({ manifest, dqReport, data, checks }) {
             <table className="tbl">
               <thead><tr>
                 <th>Region</th><th className="num">Sales</th><th className="num">Budget</th><th className="num">vs budget</th>
-                <th className="num">vs PY</th><th className="num">GM %</th><th className="num">GM vs PY</th>
+                <th className="num">vs prior year</th><th className="num">GM %</th><th className="num">GM vs prior year</th>
                 <th className="num">Opex vs budget</th><th className="num">Margin after opex</th><th>Status</th>
               </tr></thead>
               <tbody>
@@ -246,7 +246,7 @@ function Dashboard({ manifest, dqReport, data, checks }) {
         <Card title="Channels" subtitle={`${win.label}, ${label}${split ? ". Bars split by region." : ""}`}>
           <div className="table-scroll">
             <table className="tbl">
-              <thead><tr><th>Segment</th><th>Sales</th><th className="num">vs PY</th><th className="num">GM %</th><th className="num">GM vs PY</th></tr></thead>
+              <thead><tr><th>Segment</th><th>Sales</th><th className="num">vs prior year</th><th className="num">GM %</th><th className="num">GM vs prior year</th></tr></thead>
               <tbody>
                 {channelRows.map((c) => {
                   const [group, seg] = c.key.split("|");
@@ -272,7 +272,7 @@ function Dashboard({ manifest, dqReport, data, checks }) {
 
         <Card title="Top 10 customers" subtitle={`${win.label}, ${label}. ${pct(topCustomers.reduce((s, c) => s + c.sales, 0) / k.sales, 0, false)} of sales.`}>
           <table className="tbl">
-            <thead><tr><th>Customer</th><th>Sales</th><th className="num">vs PY</th><th className="num">GM %</th></tr></thead>
+            <thead><tr><th>Customer</th><th>Sales</th><th className="num">vs prior year</th><th className="num">GM %</th></tr></thead>
             <tbody>
               {topCustomers.map((c) => (
                 <tr key={c.key}>
@@ -305,7 +305,7 @@ function Dashboard({ manifest, dqReport, data, checks }) {
 
         <Card title="Operating expenses vs budget" subtitle={`${win.label}, ${label}${split ? ". Actual split by region." : ""}`}>
           <table className="tbl">
-            <thead><tr><th>Account group</th><th className="num">Actual</th><th className="num">Budget</th><th className="num">Variance</th><th className="num">vs PY</th></tr></thead>
+            <thead><tr><th>Account group</th><th className="num">Actual</th><th className="num">Budget</th><th className="num">Variance</th><th className="num">vs prior year</th></tr></thead>
             <tbody>
               {opexGroups.map((g) => (
                 <tr key={g.group}>
