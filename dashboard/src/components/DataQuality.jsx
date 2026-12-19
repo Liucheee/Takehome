@@ -3,10 +3,10 @@ import { full } from "../format.js";
 import { Card } from "./ui.jsx";
 
 const LABELS = {
-  sales_amount: "Sales amount", sales_cost: "Sales cost", sales_margin: "Sales margin", sales_quantity: "Sales quantity",
-  sales_lines: "Invoiced lines", open_order_amount: "Open order amount", budget_amount: "Sales budget",
-  expense_actual: "Expense actual", expense_budget: "Expense budget", ar_open: "AR open", ar_current: "AR current",
-  ar_1_30: "AR 1–30", ar_31_60: "AR 31–60", ar_60_plus: "AR 60+", inventory_stock_value: "Inventory value",
+  sales_amount: "Sales", sales_cost: "Cost of sales", sales_margin: "Gross margin", sales_quantity: "Sales quantity",
+  sales_lines: "Invoiced lines", open_order_amount: "Open orders", budget_amount: "Sales budget",
+  expense_actual: "Operating expenses actual", expense_budget: "Operating expenses budget", ar_open: "Receivables open balance", ar_current: "Receivables current",
+  ar_1_30: "Receivables 1–30 days", ar_31_60: "Receivables 31–60 days", ar_60_plus: "Receivables 60+ days", inventory_stock_value: "Inventory stock value",
   inventory_stock_units: "Inventory units",
 };
 
@@ -56,7 +56,7 @@ export function DataQualityPanel({ manifest, dqReport, browserChecks, viewChecks
       aside={<button className="link-btn" onClick={() => setOpen(!open)}>{open ? "Hide detail" : "Show detail"}</button>}>
       <div className="dq-grid">
         <div>
-          <h3>Input totals (raw CSV) vs published totals</h3>
+          <h3>Input totals (raw CSVs) vs published totals</h3>
           <table className="tbl tbl-tight">
             <thead><tr><th>Measure</th><th className="num">Input total</th><th className="num">Published files</th><th>Result</th></tr></thead>
             <tbody>
@@ -78,19 +78,19 @@ export function DataQualityPanel({ manifest, dqReport, browserChecks, viewChecks
           </table>
         </div>
         <div>
-          <h3>This view ({win.label})</h3>
+          <h3>Totals in this view ({win.label})</h3>
           <table className="tbl tbl-tight">
             <thead><tr><th>Check</th><th className="num">Difference</th><th>Result</th></tr></thead>
             <tbody>
               {viewChecks.map((c) => (
                 <tr key={c.description}>
                   <td>{c.description}</td><td className="num">{c.difference.toFixed(2)}</td>
-                  <td><span className={`chip chip-${c.status === "PASS" ? "good" : "critical"}`}><span className="chip-icon">{c.status === "PASS" ? "✓" : "✕"}</span>{c.status === "PASS" ? "Agrees" : "Mismatch"}</span></td>
+                  <td><span className={`chip chip-${c.status === "PASS" ? "good" : "critical"}`}><span className="chip-icon">{c.status === "PASS" ? "✓" : "✕"}</span>{c.status === "PASS" ? "Reconciled" : "Mismatch"}</span></td>
                 </tr>
               ))}
             </tbody>
           </table>
-          <h3>Source issues handled</h3>
+          <h3>Source data issues handled</h3>
           <ul className="notes">
             {dedupes.map((c) => (
               <li key={c.check_id}><b>{c.check_id.split(".").pop()}</b>: {c.details.exact_duplicates_dropped || 0} exact duplicate row(s)

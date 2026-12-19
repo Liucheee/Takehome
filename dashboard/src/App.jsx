@@ -172,7 +172,7 @@ function Dashboard({ manifest, dqReport, data, checks }) {
       <section className="tiles" aria-label="Headline figures">
         <StatTile hero label={`Sales, ${win.label}`} value={money(k.sales)}>
           <Delta value={k.salesVsBudget} text={pct(k.salesVsBudget)} suffix={`vs budget ${money(k.budget)}`} />
-          <Delta value={k.salesVsPy} text={pct(k.salesVsPy)} suffix={`vs ${win.pyLabel}`} />
+          <Delta value={k.salesVsPy} text={pct(k.salesVsPy)} suffix="vs prior year" />
         </StatTile>
         <StatTile label="Gross margin" value={pct(k.gmPct, 1, false)}>
           <span className="muted">{money(k.margin)} margin</span>
@@ -192,7 +192,7 @@ function Dashboard({ manifest, dqReport, data, checks }) {
         </StatTile>
       </section>
 
-      <Card title="Where management attention is needed" subtitle={`Generated from the data for ${win.label}, ${label}`} className="span-2 attention">
+      <Card title="Where management attention is needed" subtitle={`${win.label} · ${label} · Generated from the data`} className="span-2 attention">
         <ul className="attn">
           {attention.map((a, i) => (
             <li key={i}><StatusChip s={a.s} /> <span>{a.text}</span></li>
@@ -204,19 +204,19 @@ function Dashboard({ manifest, dqReport, data, checks }) {
         <div className="span-2">
           {split ? (
             <TrendSmallMultiples t={t} series={trendSplit} win={win} colors={colors} title="Monthly sales vs budget by region"
-              subtitle={`${label}. Budget continues to Dec 2012; actuals end ${latest}. Shaded: selected period.`} />
+              subtitle={`${label} · Budget runs to Dec 2012, actuals end ${latest} · Shaded area is the selected period`} />
           ) : (
             <TrendChart t={t} rows={trend} win={win} title="Monthly sales vs budget"
-              subtitle={`${label}. Budget continues to Dec 2012; actuals end ${latest}. Shaded: selected period.`} />
+              subtitle={`${label} · Budget runs to Dec 2012, actuals end ${latest} · Shaded area is the selected period`} />
           )}
         </div>
 
-        <Card title="Regions: sales vs budget and prior year" subtitle={`${win.label}. Sorted by budget variance, worst first. Expenses in the source appear allocated to regions top-down (every region shows the same opex variance each month), so judge cost control at company level, not by region.`} className="span-2">
+        <Card title="Sales vs budget and prior year by region" subtitle={`${win.label} · Sorted by sales vs budget, worst first · Opex appears allocated to regions top-down in the source (every region shows the same opex variance each month), so judge cost control at company level, not by region`} className="span-2">
           <div className="table-scroll">
             <table className="tbl">
               <thead><tr>
-                <th>Region</th><th className="num">Sales</th><th className="num">Budget</th><th className="num">vs budget</th>
-                <th className="num">vs prior year</th><th className="num">Gross margin %</th><th className="num">Gross margin vs prior year</th>
+                <th>Region</th><th className="num">Sales</th><th className="num">Budget</th><th className="num">Sales vs budget</th>
+                <th className="num">Sales vs prior year</th><th className="num">Gross margin %</th><th className="num">Gross margin vs prior year</th>
                 <th className="num">Opex vs budget</th><th className="num">Margin after opex</th><th>Status</th>
               </tr></thead>
               <tbody>
@@ -236,17 +236,17 @@ function Dashboard({ manifest, dqReport, data, checks }) {
               </tbody>
             </table>
           </div>
-          <p className="legend-note">Click a region to show only that region (click again for all). Faded rows are outside the region filter. Status: ✓ at or above budget · ! up to 5% below · ✕ more than 5% below.</p>
+          <p className="legend-note">Click a region to show only that region (click again for all). Faded rows are outside the region filter. Status: ✓ On track (at or above budget) · ! Watch (up to 5% below) · ✕ Needs attention (more than 5% below).</p>
         </Card>
 
-        <ChangeBars t={t} rows={products} nameLabel="Product group" title="Product groups: sales change vs prior year"
+        <ChangeBars t={t} rows={products} nameLabel="Product group" title="Sales change vs prior year by product group"
           split={split ? splitRegions : null} colors={colors}
-          subtitle={`${win.label} vs ${win.pyLabel}, ${label}. ${split ? "Bars split by the region that drove the change." : "Hover for sales and margin."}`} />
+          subtitle={`${win.label} vs ${win.pyLabel} · ${label} · ${split ? "Bars split by the region that drove the change" : "Hover for sales and gross margin"}`} />
 
-        <Card title="Channels" subtitle={`${win.label}, ${label}${split ? ". Bars split by region." : ""}`}>
+        <Card title="Sales by channel" subtitle={`${win.label} · ${label}${split ? " · Bars split by region" : ""}`}>
           <div className="table-scroll">
             <table className="tbl">
-              <thead><tr><th>Segment</th><th>Sales</th><th className="num">vs prior year</th><th className="num">Gross margin %</th><th className="num">Gross margin vs prior year</th></tr></thead>
+              <thead><tr><th>Channel</th><th>Sales</th><th className="num">Sales vs prior year</th><th className="num">Gross margin %</th><th className="num">Gross margin vs prior year</th></tr></thead>
               <tbody>
                 {channelRows.map((c) => {
                   const [group, seg] = c.key.split("|");
@@ -270,9 +270,9 @@ function Dashboard({ manifest, dqReport, data, checks }) {
           {split && <RegionLegend regions={splitRegions} colors={colors} />}
         </Card>
 
-        <Card title="Top 10 customers" subtitle={`${win.label}, ${label}. ${pct(topCustomers.reduce((s, c) => s + c.sales, 0) / k.sales, 0, false)} of sales.`}>
+        <Card title="Top 10 customers by sales" subtitle={`${win.label} · ${label} · ${pct(topCustomers.reduce((s, c) => s + c.sales, 0) / k.sales, 0, false)} of sales`}>
           <table className="tbl">
-            <thead><tr><th>Customer</th><th>Sales</th><th className="num">vs prior year</th><th className="num">Gross margin %</th></tr></thead>
+            <thead><tr><th>Customer</th><th>Sales</th><th className="num">Sales vs prior year</th><th className="num">Gross margin %</th></tr></thead>
             <tbody>
               {topCustomers.map((c) => (
                 <tr key={c.key}>
@@ -288,9 +288,9 @@ function Dashboard({ manifest, dqReport, data, checks }) {
           </table>
         </Card>
 
-        <Card title="Largest customer declines vs prior year" subtitle={`${win.label} vs ${win.pyLabel}, ${label}`}>
+        <Card title="Largest customer declines vs prior year" subtitle={`${win.label} vs ${win.pyLabel} · ${label}`}>
           <table className="tbl">
-            <thead><tr><th>Customer</th><th className="num">Sales</th><th className="num">Prior year</th><th className="num">Change</th></tr></thead>
+            <thead><tr><th>Customer</th><th className="num">Sales</th><th className="num">Prior year sales</th><th className="num">Change</th></tr></thead>
             <tbody>
               {decliners.map((c) => (
                 <tr key={c.key}>
@@ -303,9 +303,9 @@ function Dashboard({ manifest, dqReport, data, checks }) {
           </table>
         </Card>
 
-        <Card title="Operating expenses vs budget" subtitle={`${win.label}, ${label}${split ? ". Actual split by region." : ""}`}>
+        <Card title="Operating expenses vs budget by account group" subtitle={`${win.label} · ${label}${split ? " · Actual split by region" : ""}`}>
           <table className="tbl">
-            <thead><tr><th>Account group</th><th className="num">Actual</th><th className="num">Budget</th><th className="num">Variance</th><th className="num">vs prior year</th></tr></thead>
+            <thead><tr><th>Account group</th><th className="num">Actual</th><th className="num">Budget</th><th className="num">Variance</th><th className="num">Actual vs prior year</th></tr></thead>
             <tbody>
               {opexGroups.map((g) => (
                 <tr key={g.group}>
@@ -321,9 +321,9 @@ function Dashboard({ manifest, dqReport, data, checks }) {
           {split && <RegionLegend regions={splitRegions} colors={colors} />}
         </Card>
 
-        <Card title="Largest expense overspends by account" subtitle={`${win.label}, all regions (account detail is company-wide)`}>
+        <Card title="Largest operating expense overspends by account" subtitle={`${win.label} · All regions (account detail is company-wide)`}>
           <table className="tbl">
-            <thead><tr><th>Account</th><th className="num">Actual</th><th className="num">Budget</th><th className="num">Over budget</th></tr></thead>
+            <thead><tr><th>Account</th><th className="num">Actual</th><th className="num">Budget</th><th className="num">Variance</th></tr></thead>
             <tbody>
               {opexAccounts.filter((a) => a.variance > 0).slice(0, 8).map((a) => (
                 <tr key={a.group + a.account}>
@@ -336,7 +336,7 @@ function Dashboard({ manifest, dqReport, data, checks }) {
           </table>
         </Card>
 
-        <Card title="Receivables ageing" subtitle="Undated snapshot (no as-of date in the data), all regions, not affected by filters">
+        <Card title="Receivables ageing" subtitle="Undated snapshot (no as-of date in the data) · All regions · Not affected by filters">
           <SegmentedBar total={arOpen} parts={[
             { name: "Current", value: arTot("current"), color: t.ordinal[1], textColor: "#0b0b0b" },
             { name: "1–30 days", value: arTot("d1_30"), color: t.ordinal[2], textColor: "#ffffff" },
@@ -345,7 +345,7 @@ function Dashboard({ manifest, dqReport, data, checks }) {
           ]} />
           <h3>Largest balances overdue 31+ days</h3>
           <table className="tbl tbl-tight">
-            <thead><tr><th>Customer</th><th className="num">Open</th><th className="num">31–60</th><th className="num">60+</th></tr></thead>
+            <thead><tr><th>Customer</th><th className="num">Open balance</th><th className="num">31–60 days</th><th className="num">60+ days</th></tr></thead>
             <tbody>
               {[...ar].sort((a, b) => (b.d31_60 + b.d60_plus) - (a.d31_60 + a.d60_plus)).slice(0, 5).map((r) => (
                 <tr key={r.ar_account}><td>{r.name}</td><td className="num">{money(r.open)}</td><td className="num">{money(r.d31_60)}</td><td className="num">{money(r.d60_plus)}</td></tr>
@@ -354,11 +354,11 @@ function Dashboard({ manifest, dqReport, data, checks }) {
           </table>
         </Card>
 
-        <Card title="Inventory by stock-turn band" subtitle={`Undated snapshot at cost, all regions. ${money(invTotal)} total; ${pct(invSlow / invTotal, 0, false)} turns under 3×.`}>
+        <Card title="Inventory value by stock-turn band" subtitle={`Undated snapshot at cost · All regions · Not affected by filters · ${money(invTotal)} total, ${pct(invSlow / invTotal, 0, false)} turns under 3 times a year`}>
           <Columns t={t} rows={invBands} x="band" y="stock_value"
             color={t.series1} height={220} labelFormat={(v) => money(v)}
             tooltipRows={(p) => [[`${p.band} turns a year`, ""], ["Stock value", money(p.stock_value)], ["Share", pct(p.stock_value / invTotal, 0, false)], ["Items", p.items]]} />
-          <h3>Slow movers (under 3 turns), highest value</h3>
+          <h3>Slow movers (under 3 turns a year) by stock value</h3>
           <table className="tbl tbl-tight">
             <thead><tr><th>Item</th><th className="num">Stock value</th><th className="num">Units</th></tr></thead>
             <tbody>
@@ -369,13 +369,13 @@ function Dashboard({ manifest, dqReport, data, checks }) {
           </table>
         </Card>
 
-        <Card title="Open order book by order month (YYYYMM)" subtitle={`${label}. ${money(openTotal)} open; ${money(openStale)} is dated 6+ months before the latest actuals month (${latest}).`} className="span-2">
+        <Card title="Open order book by order month (YYYYMM)" subtitle={`${label} · ${money(openTotal)} open, of which ${money(openStale)} is dated 6+ months before the latest actuals month (${latest})`} className="span-2">
           {split ? (
-            <StackedColumns t={t} rows={openBook} x="period" split={splitRegions} colors={colors} height={220} tooltipTitle="Open orders" />
+            <StackedColumns t={t} rows={openBook} x="period" split={splitRegions} colors={colors} height={220} tooltipTitle="Open orders," />
           ) : (
             <Columns t={t} rows={openBook} x="period" y="amount" color={t.series1} height={200}
               labelFormat={(v) => (v > openTotal * 0.05 ? money(v) : "")}
-              tooltipRows={(p) => [[p.period, ""], ["Open order amount", full(p.amount)]]} />
+              tooltipRows={(p) => [[p.period, ""], ["Open orders", full(p.amount)]]} />
           )}
         </Card>
 
@@ -456,7 +456,7 @@ function buildAttention({ k, win, regionsTbl, products, opexAccounts, openTotal,
   }
   const gm = k.gmPct - k.pyGmPct;
   if (Number.isFinite(gm)) {
-    out.push({ s: gm >= 0 ? { level: "good", icon: "✓", label: "On/above plan" } : { level: "warning", icon: "!", label: "Watch" },
+    out.push({ s: gm >= 0 ? { level: "good", icon: "✓", label: "On track" } : { level: "warning", icon: "!", label: "Watch" },
       text: `Gross margin is ${pct(k.gmPct, 1, false)}, ${pp(k.gmPct, k.pyGmPct)} vs prior year.` });
   }
   const pdrop = [...products].sort((a, b) => a.change - b.change)[0];
@@ -469,9 +469,9 @@ function buildAttention({ k, win, regionsTbl, products, opexAccounts, openTotal,
     out.push({ s: { level: "critical", icon: "✕", label: "Needs attention" },
       text: `${money(openStale)} of the ${money(openTotal)} open order book (${pct(openStale / openTotal, 0, false)}) is 6+ months old. Check whether these orders are still deliverable or should be cancelled.` });
   }
-  out.push({ s: arOverdue31 / arOpen > 0.05 ? { level: "warning", icon: "!", label: "Watch" } : { level: "good", icon: "✓", label: "On/above plan" },
+  out.push({ s: arOverdue31 / arOpen > 0.05 ? { level: "warning", icon: "!", label: "Watch" } : { level: "good", icon: "✓", label: "On track" },
     text: `Receivables: ${money(arOverdue31)} (${pct(arOverdue31 / arOpen, 0, false)} of ${money(arOpen)} open) is overdue 31+ days. Undated snapshot.` });
-  out.push({ s: invSlow / invTotal > 0.3 ? { level: "warning", icon: "!", label: "Watch" } : { level: "good", icon: "✓", label: "On/above plan" },
+  out.push({ s: invSlow / invTotal > 0.3 ? { level: "warning", icon: "!", label: "Watch" } : { level: "good", icon: "✓", label: "On track" },
     text: `Inventory: ${money(invSlow)} (${pct(invSlow / invTotal, 0, false)} of ${money(invTotal)}) turns under 3 times a year. Undated snapshot.` });
   const order = { critical: 0, warning: 1, good: 2, none: 3 };
   return out.sort((a, b) => order[a.s.level] - order[b.s.level]);

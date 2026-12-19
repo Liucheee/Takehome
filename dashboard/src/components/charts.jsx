@@ -23,10 +23,10 @@ export function TrendChart({ t, rows, win, title, subtitle }) {
       {showTable ? (
         <div className="table-scroll">
           <table className="tbl">
-            <thead><tr><th>Month</th><th className="num">Actual sales</th><th className="num">Budget</th><th className="num">vs budget</th></tr></thead>
+            <thead><tr><th>Month</th><th className="num">Actual sales</th><th className="num">Budget</th><th className="num">Sales vs budget</th></tr></thead>
             <tbody>
               {rows.map((r) => (
-                <tr key={r.period}><td>{r.period}</td><td className="num">{r.actual === null ? "no actuals" : full(r.actual)}</td>
+                <tr key={r.period}><td>{r.period}</td><td className="num">{r.actual === null ? "No actuals" : full(r.actual)}</td>
                   <td className="num">{full(r.budget)}</td><td className="num">{r.actual === null ? "–" : pct(r.actual / r.budget - 1)}</td></tr>
               ))}
             </tbody>
@@ -41,9 +41,9 @@ export function TrendChart({ t, rows, win, title, subtitle }) {
             <XAxis dataKey="label" {...axisProps(t)} interval={2} />
             <YAxis {...axisProps(t)} tickFormatter={(v) => money(v, 1)} axisLine={false} width={56} />
             <Tooltip cursor={{ stroke: t.axis }} content={<ChartTooltip rows={(p) => [
-              ["Actual", p.actual === null ? "no actuals" : money(p.actual), t.series1],
+              ["Actual sales", p.actual === null ? "No actuals" : money(p.actual), t.series1],
               ["Budget", money(p.budget), t.ink2],
-              ["vs budget", p.actual === null ? "–" : pct(p.actual / p.budget - 1)],
+              ["Sales vs budget", p.actual === null ? "–" : pct(p.actual / p.budget - 1)],
             ]} />} />
             <Legend iconType="plainline" wrapperStyle={{ fontSize: 12, color: t.ink2 }} />
             <Line name="Budget" dataKey="budget" stroke={t.ink2} strokeWidth={1.5} strokeDasharray="6 4" dot={false} isAnimationActive={false} />
@@ -115,7 +115,7 @@ export function TrendSmallMultiples({ t, series, win, colors, title, subtitle })
                     <YAxis {...axisProps(t)} tickFormatter={(v) => money(v, 1)} axisLine={false} width={46} tick={{ fill: t.ink2, fontSize: 10 }} tickCount={3} />
                     <Tooltip cursor={{ stroke: t.axis }} content={<ChartTooltip rows={(p) => [
                       [`${region}, ${p.label}`, ""],
-                      ["Actual", p.actual === null ? "no actuals" : money(p.actual), colors[region].color],
+                      ["Actual sales", p.actual === null ? "No actuals" : money(p.actual), colors[region].color],
                       ["Budget", money(p.budget), t.ink2],
                     ]} />} />
                     <Line dataKey="budget" stroke={t.ink2} strokeWidth={1.5} strokeDasharray="6 4" dot={false} isAnimationActive={false} />
@@ -128,7 +128,7 @@ export function TrendSmallMultiples({ t, series, win, colors, title, subtitle })
           })}
         </div>
       )}
-      <p className="legend-note"><span className="line-key" style={{ background: t.ink2 }} />Budget (dashed) · coloured line = actual sales · each panel has its own scale</p>
+      <p className="legend-note"><span className="line-key" style={{ background: t.ink2 }} />Budget (dashed) · Actual sales (coloured line) · Each panel has its own scale</p>
     </Card>
   );
 }
@@ -142,7 +142,7 @@ export function ChangeBars({ t, rows, title, subtitle, nameLabel, height, split,
       {showTable ? (
         <div className="table-scroll">
           <table className="tbl">
-            <thead><tr><th>{nameLabel}</th><th className="num">Sales</th><th className="num">Prior year</th><th className="num">Change</th><th className="num">Change %</th><th className="num">Gross margin %</th></tr></thead>
+            <thead><tr><th>{nameLabel}</th><th className="num">Sales</th><th className="num">Prior year sales</th><th className="num">Change</th><th className="num">Change %</th><th className="num">Gross margin %</th></tr></thead>
             <tbody>{data.map((r) => (
               <tr key={r.key}><td>{r.key}</td><td className="num">{money(r.sales)}</td><td className="num">{money(r.pySales)}</td>
                 <td className="num">{money(r.change)}</td><td className="num">{pct(r.changePct)}</td><td className="num">{pct(r.gmPct, 1, false)}</td></tr>
@@ -158,8 +158,8 @@ export function ChangeBars({ t, rows, title, subtitle, nameLabel, height, split,
             <ReferenceLine x={0} stroke={t.axis} />
             <Tooltip cursor={{ fill: t.wash }} content={<ChartTooltip rows={(p) => [
               [p.key, ""],
-              ["Sales", money(p.sales)], ["Prior year", money(p.pySales)],
-              ["Change", `${money(p.change)} (${pct(p.changePct)})`], ["Gross margin", pct(p.gmPct, 1, false)],
+              ["Sales", money(p.sales)], ["Prior year sales", money(p.pySales)],
+              ["Change", `${money(p.change)} (${pct(p.changePct)})`], ["Gross margin %", pct(p.gmPct, 1, false)],
             ]} />} />
             <Bar dataKey="change" maxBarSize={18} isAnimationActive={false}
               label={{ position: "right", fill: t.ink2, fontSize: 11, formatter: (v) => money(v) }}>
@@ -171,8 +171,8 @@ export function ChangeBars({ t, rows, title, subtitle, nameLabel, height, split,
           </BarChart>
         </ResponsiveContainer>
       )}
-      <p className="legend-note"><span className="sw" style={{ background: t.up }} /> growth vs prior year
-        <span className="sw" style={{ background: t.down, marginLeft: 12 }} /> decline vs prior year</p>
+      <p className="legend-note"><span className="sw" style={{ background: t.up }} /> Growth vs prior year
+        <span className="sw" style={{ background: t.down, marginLeft: 12 }} /> Decline vs prior year</p>
     </Card>
   );
 }

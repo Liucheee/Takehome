@@ -34,7 +34,7 @@ export function pp(a, b) {
 export function status(variance, { higherIsBetter = true, warnBand = 0.05 } = {}) {
   if (variance === null || variance === undefined || !Number.isFinite(variance)) return { level: "none", icon: "·", label: "n/a" };
   const v = higherIsBetter ? variance : -variance;
-  if (v >= 0) return { level: "good", icon: "✓", label: higherIsBetter ? "On/above plan" : "Within budget" };
+  if (v >= 0) return { level: "good", icon: "✓", label: "On track" };
   if (v >= -warnBand) return { level: "warning", icon: "!", label: "Watch" };
   return { level: "critical", icon: "✕", label: "Needs attention" };
 }
