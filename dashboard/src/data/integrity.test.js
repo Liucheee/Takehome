@@ -2,7 +2,11 @@ import { describe, expect, it } from "vitest";
 import { readFileSync, existsSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { preciseSum, toRecords, verifyDataset } from "./integrity.js";
-import { comparisonWindow, kpis, latestActualPeriod, reconcileView, ALL } from "./metrics.js";
+import {
+  comparisonWindow, compareBySplit, kpis, latestActualPeriod, monthlyTrend, openOrderBook, reconcileView, regionsOf,
+  toSelection, trendByRegion, ALL,
+} from "./metrics.js";
+import { regionColors, THEMES } from "../theme.js";
 
 const entry = {
   dataset: "x", file: "x.json", rows: 2, sha256: "abc",
@@ -73,6 +77,60 @@ describe.skipIf(!haveData)("published pipeline output", () => {
         }
       }
     }
+  });
+
+  const allRegions = [...new Set(data.region_month.map((r) => r.region))].sort();
+  const win = comparisonWindow(data.calendar, "2012-05", "ytd");
+
+  it("multi-region selections reconcile (every pair of regions, and all-but-one)", () => {
+    const selections = [];
+    for (let i = 0; i < allRegions.length; i++) {
+      for (let j = i + 1; j < allRegions.length; j++) selections.push([allRegions[i], allRegions[j]]);
+      selections.push(allRegions.filter((_, x) => x !== i));
+    }
+    for (const sel of selections) {
+      const bad = reconcileView(data, win, sel).filter((x) => x.status !== "PASS");
+      expect(bad, sel.join("+")).toEqual([]);
+    }
+  });
+
+  it("split by region: each product's regional changes add up to its total change", () => {
+    const rows = compareBySplit(data.product_month, win, (r) => r.product_group, allRegions);
+    for (const r of rows) {
+      const parts = allRegions.reduce((s, reg) => s + (r[reg] ?? 0), 0);
+      expect(Math.abs(parts - r.change), r.key).toBeLessThan(0.05);
+      const sales = allRegions.reduce((s, reg) => s + (r[`sales:${reg}`] ?? 0), 0);
+      expect(Math.abs(sales - r.sales), r.key).toBeLessThan(0.05);
+    }
+  });
+
+  it("split by region: open-order stacks add up to each month's total", () => {
+    for (const r of openOrderBook(data, ALL)) {
+      const parts = allRegions.reduce((s, reg) => s + (r[reg] ?? 0), 0);
+      expect(Math.abs(parts - r.amount), r.period).toBeLessThan(0.01);
+    }
+  });
+
+  it("split by region: small-multiple trends add up to the combined trend", () => {
+    const totalTrend = monthlyTrend(data, ALL, data.calendar);
+    const split = trendByRegion(data, allRegions, data.calendar);
+    totalTrend.forEach((row, i) => {
+      const budget = split.reduce((s, x) => s + x.rows[i].budget, 0);
+      expect(Math.abs(budget - row.budget), row.period).toBeLessThan(0.01);
+      if (row.actual !== null) {
+        const actual = split.reduce((s, x) => s + (x.rows[i].actual ?? 0), 0);
+        expect(Math.abs(actual - row.actual), row.period).toBeLessThan(0.05);
+      }
+    });
+  });
+
+  it("selection helpers: all ticked = ALL; colour assignment ignores the filter", () => {
+    expect(toSelection(allRegions, allRegions)).toBe(ALL);
+    expect(toSelection(["Asia"], allRegions)).toEqual(["Asia"]);
+    expect(regionsOf(["Pacific", "Africa"], allRegions)).toEqual(["Africa", "Pacific"]);
+    const a = regionColors(THEMES.light, allRegions);
+    const b = regionColors(THEMES.light, [...allRegions].reverse());
+    expect(a).toEqual(b);
   });
 
   it("defaults to the latest month with actuals", () => {

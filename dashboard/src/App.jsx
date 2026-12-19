@@ -1,13 +1,16 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { loadVerifiedData } from "./data/integrity.js";
 import {
-  ALL, actualPeriods, comparisonWindow, compareBy, expenseAccounts, expenseByGroup, kpis,
-  latestActualPeriod, monthlyTrend, openOrderBook, reconcileView, regionTable, pct as change,
+  ALL, actualPeriods, comparisonWindow, compareBy, compareBySplit, expenseAccounts, expenseByGroupSplit, inRegion, kpis,
+  latestActualPeriod, monthlyTrend, openOrderBook, reconcileView, regionTable, regionsOf, selectionLabel, toSelection,
+  trendByRegion, pct as change,
 } from "./data/metrics.js";
 import { money, pct, pp, full, status } from "./format.js";
-import { useTheme } from "./theme.js";
+import { regionColors, useTheme } from "./theme.js";
 import { Card, Delta, InlineBar, StatTile, StatusChip } from "./components/ui.jsx";
-import { ChangeBars, Columns, SegmentedBar, TrendChart } from "./components/charts.jsx";
+import {
+  ChangeBars, Columns, InlineStack, RegionLegend, SegmentedBar, StackedColumns, TrendChart, TrendSmallMultiples,
+} from "./components/charts.jsx";
 import { DataQualityPanel, IntegrityFailure } from "./components/DataQuality.jsx";
 
 export default function App() {
@@ -29,8 +32,29 @@ function Dashboard({ manifest, dqReport, data, checks }) {
   const months = useMemo(() => actualPeriods(calendar, data.region_month), [data]);
   const [period, setPeriod] = useState(() => latestActualPeriod(calendar, data.region_month));
   const [mode, setMode] = useState("ytd");
-  const [region, setRegion] = useState(ALL);
   const regions = useMemo(() => [...new Set(data.region_month.map((r) => r.region))].sort(), [data]);
+  // Filters can be preset from the URL, e.g. ?regions=Asia,Europe&split=1, so a view can be shared.
+  const params = useMemo(() => new URLSearchParams(window.location.search), []);
+  const [picked, setPicked] = useState(() => {
+    const fromUrl = (params.get("regions") || "").split(",").filter((r) => regions.includes(r));
+    return fromUrl.length ? regions.filter((r) => fromUrl.includes(r)) : regions;
+  });
+  const [split, setSplit] = useState(params.get("split") === "1");
+  useEffect(() => {
+    const p = new URLSearchParams(window.location.search);
+    picked.length === regions.length ? p.delete("regions") : p.set("regions", picked.join(","));
+    split ? p.set("split", "1") : p.delete("split");
+    const qs = p.toString();
+    window.history.replaceState(null, "", qs ? `?${qs}` : window.location.pathname);
+  }, [picked, split, regions]);
+  const region = useMemo(() => toSelection(picked, regions), [picked, regions]);
+  const label = selectionLabel(region);
+  const splitRegions = useMemo(() => regionsOf(region, regions), [region, regions]);
+  const colors = useMemo(() => regionColors(t, regions), [t, regions]);
+
+  const toggleRegion = (r) =>
+    setPicked((p) => (p.includes(r) ? (p.length > 1 ? p.filter((x) => x !== r) : p) : regions.filter((x) => x === r || p.includes(x))));
+  const onlyRegion = (r) => setPicked((p) => (p.length === 1 && p[0] === r ? regions : [r]));
 
   const win = useMemo(() => comparisonWindow(calendar, period, mode), [calendar, period, mode]);
   const viewChecks = useMemo(() => reconcileView(data, win, region), [data, win, region]);
@@ -39,11 +63,14 @@ function Dashboard({ manifest, dqReport, data, checks }) {
   const k = useMemo(() => kpis(data, win, region), [data, win, region]);
   const trend = useMemo(() => monthlyTrend(data, region, calendar), [data, region, calendar]);
   const regionsTbl = useMemo(() => regionTable(data, win), [data, win]);
-  const products = useMemo(() => compareBy(data.product_month, win, (r) => r.product_group, region), [data, win, region]);
-  const channels = useMemo(() => compareBy(data.channel_month, win, (r) => `${r.segment_group}|${r.segment}`, region), [data, win, region]);
+  const trendSplit = useMemo(() => (split ? trendByRegion(data, splitRegions, calendar) : null), [split, data, splitRegions, calendar]);
+  // compareBySplit returns the same totals as compareBy plus per-region fields, so one call serves both views.
+  const products = useMemo(() => compareBySplit(data.product_month, win, (r) => r.product_group, splitRegions), [data, win, splitRegions]);
+  const channels = useMemo(() => compareBySplit(data.channel_month, win, (r) => `${r.segment_group}|${r.segment}`, splitRegions), [data, win, splitRegions]);
   const custDim = useMemo(() => new Map(data.customers.map((c) => [c.customer_id, c])), [data]);
   const customers = useMemo(() => compareBy(data.customer_month, win, (r) => r.customer_id, region), [data, win, region]);
-  const opexGroups = useMemo(() => expenseByGroup(data, win, region), [data, win, region]);
+  const custRegion = useMemo(() => primaryRegion(data.customer_month, win, region), [data, win, region]);
+  const opexGroups = useMemo(() => expenseByGroupSplit(data, win, splitRegions), [data, win, splitRegions]);
   const opexAccounts = useMemo(() => expenseAccounts(data, win), [data, win]);
   const openBook = useMemo(() => openOrderBook(data, region), [data, region]);
 
@@ -82,6 +109,8 @@ function Dashboard({ manifest, dqReport, data, checks }) {
 
   const decliners = [...customers].filter((c) => c.pySales > 0).sort((a, b) => a.change - b.change).slice(0, 8);
   const maxCust = Math.max(...topCustomers.map((c) => c.sales), 1);
+  const pyRegion = primaryRegion(data.customer_month, { cur: win.py }, region); // where lost customers used to buy
+  const maxOpex = Math.max(...opexGroups.map((g) => g.actual), 1);
   const channelRows = [...channels].sort((a, b) => b.sales - a.sales);
   const maxChannel = Math.max(...channelRows.map((c) => c.sales), 1);
 
@@ -91,7 +120,7 @@ function Dashboard({ manifest, dqReport, data, checks }) {
         <div>
           <h1>Business performance</h1>
           <p className="sub">
-            {win.label} vs budget and vs {win.hasPy ? win.pyLabel : "prior year (not available)"} · {region}
+            {win.label} vs budget and vs {win.hasPy ? win.pyLabel : "prior year (not available)"} · {label}
             {" · "}amounts in common sample currency
           </p>
         </div>
@@ -109,16 +138,29 @@ function Dashboard({ manifest, dqReport, data, checks }) {
               <button key={v} role="radio" aria-checked={mode === v} className={mode === v ? "on" : ""} onClick={() => setMode(v)}>{l}</button>
             ))}
           </div>
-          <label>Region
-            <select value={region} onChange={(e) => setRegion(e.target.value)}>
-              {[ALL, ...regions].map((r) => <option key={r}>{r}</option>)}
-            </select>
-          </label>
           <a className="dq-badge" href="#dq" title="All pipeline and browser data-quality checks passed">
             <span aria-hidden="true">✓</span> Data verified
           </a>
         </div>
       </header>
+
+      <div className="filter-bar" role="group" aria-label="Region filter">
+        <span className="filter-label">Regions</span>
+        <button className="region-chip" aria-pressed={region === ALL} onClick={() => setPicked(regions)}>All</button>
+        {regions.map((r) => (
+          <button key={r} className="region-chip" aria-pressed={picked.includes(r)} onClick={() => toggleRegion(r)}
+            onDoubleClick={() => onlyRegion(r)} title="Click to include or exclude. Double-click to show only this region.">
+            <span className="tick" aria-hidden="true">{picked.includes(r) ? "✓" : ""}</span>
+            {split && <span className="sw" style={{ background: colors[r].color }} />}
+            {r}
+          </button>
+        ))}
+        <span className="sep" />
+        <label className="switch">
+          <input type="checkbox" checked={split} onChange={(e) => setSplit(e.target.checked)} />
+          Split charts by region
+        </label>
+      </div>
 
       {period === latest && (
         <p className="notice">
@@ -145,12 +187,12 @@ function Dashboard({ manifest, dqReport, data, checks }) {
           <Delta value={k.contribution - k.pyContribution} text={money(k.contribution - k.pyContribution)} suffix="vs prior year" />
         </StatTile>
         <StatTile label="Open order book" value={money(openTotal)}>
-          <span className="muted">{region}, all order months</span>
+          <span className="muted">{label}, all order months</span>
           <Delta value={-openStale} text={`${pct(openStale / openTotal, 0, false)} dated 6+ months before ${latest}`} />
         </StatTile>
       </section>
 
-      <Card title="Where management attention is needed" subtitle={`Generated from the data for ${win.label}, ${region}`} className="span-2 attention">
+      <Card title="Where management attention is needed" subtitle={`Generated from the data for ${win.label}, ${label}`} className="span-2 attention">
         <ul className="attn">
           {attention.map((a, i) => (
             <li key={i}><StatusChip s={a.s} /> <span>{a.text}</span></li>
@@ -160,8 +202,13 @@ function Dashboard({ manifest, dqReport, data, checks }) {
 
       <div className="grid">
         <div className="span-2">
-          <TrendChart t={t} rows={trend} win={win} title="Monthly sales vs budget"
-            subtitle={`${region}. Budget continues to Dec 2012; actuals end ${latest}. Shaded: selected period.`} />
+          {split ? (
+            <TrendSmallMultiples t={t} series={trendSplit} win={win} colors={colors} title="Monthly sales vs budget by region"
+              subtitle={`${label}. Budget continues to Dec 2012; actuals end ${latest}. Shaded: selected period.`} />
+          ) : (
+            <TrendChart t={t} rows={trend} win={win} title="Monthly sales vs budget"
+              subtitle={`${label}. Budget continues to Dec 2012; actuals end ${latest}. Shaded: selected period.`} />
+          )}
         </div>
 
         <Card title="Regions: sales vs budget and prior year" subtitle={`${win.label}. Sorted by budget variance, worst first. Expenses in the source appear allocated to regions top-down (every region shows the same opex variance each month), so judge cost control at company level, not by region.`} className="span-2">
@@ -174,8 +221,9 @@ function Dashboard({ manifest, dqReport, data, checks }) {
               </tr></thead>
               <tbody>
                 {regionsTbl.map((r) => (
-                  <tr key={r.region} className={region === r.region ? "row-on" : ""} onClick={() => setRegion(region === r.region ? ALL : r.region)} style={{ cursor: "pointer" }}>
-                    <td>{r.region}</td><td className="num">{money(r.sales)}</td><td className="num">{money(r.budget)}</td>
+                  <tr key={r.region} className={region !== ALL && picked.includes(r.region) ? "row-on" : picked.includes(r.region) ? "" : "row-off"}
+                    onClick={() => onlyRegion(r.region)} style={{ cursor: "pointer" }}>
+                    <td>{split && <span className="sw" style={{ background: colors[r.region].color }} />}{r.region}</td><td className="num">{money(r.sales)}</td><td className="num">{money(r.budget)}</td>
                     <td className="num"><Delta value={r.salesVsBudget} text={pct(r.salesVsBudget)} /></td>
                     <td className="num"><Delta value={r.salesVsPy} text={pct(r.salesVsPy)} /></td>
                     <td className="num">{pct(r.gmPct, 1, false)}</td>
@@ -188,13 +236,14 @@ function Dashboard({ manifest, dqReport, data, checks }) {
               </tbody>
             </table>
           </div>
-          <p className="legend-note">Click a region to filter the whole page. Status: ✓ at or above budget · ! up to 5% below · ✕ more than 5% below.</p>
+          <p className="legend-note">Click a region to show only that region (click again for all). Faded rows are outside the region filter. Status: ✓ at or above budget · ! up to 5% below · ✕ more than 5% below.</p>
         </Card>
 
         <ChangeBars t={t} rows={products} nameLabel="Product group" title="Product groups: sales change vs prior year"
-          subtitle={`${win.label} vs ${win.pyLabel}, ${region}. Hover for sales and margin.`} />
+          split={split ? splitRegions : null} colors={colors}
+          subtitle={`${win.label} vs ${win.pyLabel}, ${label}. ${split ? "Bars split by the region that drove the change." : "Hover for sales and margin."}`} />
 
-        <Card title="Channels" subtitle={`${win.label}, ${region}`}>
+        <Card title="Channels" subtitle={`${win.label}, ${label}${split ? ". Bars split by region." : ""}`}>
           <div className="table-scroll">
             <table className="tbl">
               <thead><tr><th>Segment</th><th>Sales</th><th className="num">vs PY</th><th className="num">GM %</th><th className="num">GM vs PY</th></tr></thead>
@@ -204,7 +253,11 @@ function Dashboard({ manifest, dqReport, data, checks }) {
                   return (
                     <tr key={c.key}>
                       <td>{seg}<div className="muted small">{group}</div></td>
-                      <td><div className="bar-cell"><InlineBar value={c.sales} max={maxChannel} color={t.series1} /><span>{money(c.sales)}</span></div></td>
+                      <td><div className="bar-cell">
+                        {split
+                          ? <InlineStack row={c} split={splitRegions} colors={colors} max={maxChannel} field={(r) => `sales:${r}`} />
+                          : <InlineBar value={c.sales} max={maxChannel} color={t.series1} />}
+                        <span>{money(c.sales)}</span></div></td>
                       <td className="num"><Delta value={c.changePct} text={pct(c.changePct)} /></td>
                       <td className="num">{pct(c.gmPct, 1, false)}</td>
                       <td className="num"><Delta value={c.gmPct - c.pyGmPct} text={pp(c.gmPct, c.pyGmPct)} /></td>
@@ -214,16 +267,19 @@ function Dashboard({ manifest, dqReport, data, checks }) {
               </tbody>
             </table>
           </div>
+          {split && <RegionLegend regions={splitRegions} colors={colors} />}
         </Card>
 
-        <Card title="Top 10 customers" subtitle={`${win.label}, ${region}. ${pct(topCustomers.reduce((s, c) => s + c.sales, 0) / k.sales, 0, false)} of sales.`}>
+        <Card title="Top 10 customers" subtitle={`${win.label}, ${label}. ${pct(topCustomers.reduce((s, c) => s + c.sales, 0) / k.sales, 0, false)} of sales.`}>
           <table className="tbl">
             <thead><tr><th>Customer</th><th>Sales</th><th className="num">vs PY</th><th className="num">GM %</th></tr></thead>
             <tbody>
               {topCustomers.map((c) => (
                 <tr key={c.key}>
-                  <td>{custDim.get(c.key)?.name ?? c.key}<div className="muted small">{custDim.get(c.key)?.segment} · {custDim.get(c.key)?.sales_rep}</div></td>
-                  <td><div className="bar-cell"><InlineBar value={c.sales} max={maxCust} color={t.series1} /><span>{money(c.sales)}</span></div></td>
+                  <td>{custDim.get(c.key)?.name ?? c.key}<div className="muted small">{custDim.get(c.key)?.segment} · {custDim.get(c.key)?.sales_rep} · {custRegion.get(c.key)}</div></td>
+                  <td><div className="bar-cell">
+                    <InlineBar value={c.sales} max={maxCust} color={split ? colors[custRegion.get(c.key)]?.color ?? t.series1 : t.series1} />
+                    <span>{money(c.sales)}</span></div></td>
                   <td className="num"><Delta value={c.changePct} text={pct(c.changePct)} /></td>
                   <td className="num">{pct(c.gmPct, 1, false)}</td>
                 </tr>
@@ -232,13 +288,13 @@ function Dashboard({ manifest, dqReport, data, checks }) {
           </table>
         </Card>
 
-        <Card title="Largest customer declines vs prior year" subtitle={`${win.label} vs ${win.pyLabel}, ${region}`}>
+        <Card title="Largest customer declines vs prior year" subtitle={`${win.label} vs ${win.pyLabel}, ${label}`}>
           <table className="tbl">
             <thead><tr><th>Customer</th><th className="num">Sales</th><th className="num">Prior year</th><th className="num">Change</th></tr></thead>
             <tbody>
               {decliners.map((c) => (
                 <tr key={c.key}>
-                  <td>{custDim.get(c.key)?.name ?? c.key}<div className="muted small">{custDim.get(c.key)?.sales_rep}</div></td>
+                  <td>{custDim.get(c.key)?.name ?? c.key}<div className="muted small">{custDim.get(c.key)?.sales_rep} · {pyRegion.get(c.key) ?? custRegion.get(c.key)}</div></td>
                   <td className="num">{money(c.sales)}</td><td className="num">{money(c.pySales)}</td>
                   <td className="num"><Delta value={c.change} text={`${money(c.change)} (${pct(c.changePct)})`} /></td>
                 </tr>
@@ -247,19 +303,22 @@ function Dashboard({ manifest, dqReport, data, checks }) {
           </table>
         </Card>
 
-        <Card title="Operating expenses vs budget" subtitle={`${win.label}, ${region}`}>
+        <Card title="Operating expenses vs budget" subtitle={`${win.label}, ${label}${split ? ". Actual split by region." : ""}`}>
           <table className="tbl">
             <thead><tr><th>Account group</th><th className="num">Actual</th><th className="num">Budget</th><th className="num">Variance</th><th className="num">vs PY</th></tr></thead>
             <tbody>
               {opexGroups.map((g) => (
                 <tr key={g.group}>
-                  <td>{g.group}</td><td className="num">{money(g.actual)}</td><td className="num">{money(g.budget)}</td>
+                  <td>{g.group}
+                    {split && <div style={{ marginTop: 4 }}><InlineStack row={g} split={splitRegions} colors={colors} max={maxOpex} /></div>}
+                  </td><td className="num">{money(g.actual)}</td><td className="num">{money(g.budget)}</td>
                   <td className="num"><Delta value={g.variance} higherIsBetter={false} text={`${money(g.variance)} (${pct(g.variancePct)})`} /></td>
                   <td className="num"><Delta value={change(g.actual, g.pyActual)} higherIsBetter={false} text={pct(change(g.actual, g.pyActual))} /></td>
                 </tr>
               ))}
             </tbody>
           </table>
+          {split && <RegionLegend regions={splitRegions} colors={colors} />}
         </Card>
 
         <Card title="Largest expense overspends by account" subtitle={`${win.label}, all regions (account detail is company-wide)`}>
@@ -310,10 +369,14 @@ function Dashboard({ manifest, dqReport, data, checks }) {
           </table>
         </Card>
 
-        <Card title="Open order book by order month (YYYYMM)" subtitle={`${region}. ${money(openTotal)} open; ${money(openStale)} is dated 6+ months before the latest actuals month (${latest}).`} className="span-2">
-          <Columns t={t} rows={openBook} x="period" y="amount" color={t.series1} height={200}
-            labelFormat={(v) => (v > openTotal * 0.05 ? money(v) : "")}
-            tooltipRows={(p) => [[p.period, ""], ["Open order amount", full(p.amount)]]} />
+        <Card title="Open order book by order month (YYYYMM)" subtitle={`${label}. ${money(openTotal)} open; ${money(openStale)} is dated 6+ months before the latest actuals month (${latest}).`} className="span-2">
+          {split ? (
+            <StackedColumns t={t} rows={openBook} x="period" split={splitRegions} colors={colors} height={220} tooltipTitle="Open orders" />
+          ) : (
+            <Columns t={t} rows={openBook} x="period" y="amount" color={t.series1} height={200}
+              labelFormat={(v) => (v > openTotal * 0.05 ? money(v) : "")}
+              tooltipRows={(p) => [[p.period, ""], ["Open order amount", full(p.amount)]]} />
+          )}
         </Card>
 
         <div id="dq" className="span-2">
@@ -330,6 +393,24 @@ function Dashboard({ manifest, dqReport, data, checks }) {
       </footer>
     </div>
   );
+}
+
+/** Region with the most sales for each customer in the window (customers sit in one region per year). */
+function primaryRegion(rows, win, region) {
+  const set = new Set(win.cur);
+  const keep = inRegion(region);
+  const best = new Map();
+  for (const r of rows) {
+    if (!set.has(r.period) || !keep(r)) continue;
+    const k = `${r.customer_id}|${r.region}`;
+    best.set(k, (best.get(k) || 0) + r.sales);
+  }
+  const out = new Map();
+  for (const [k, v] of best) {
+    const [id, reg] = k.split("|");
+    if (!out.has(id) || v > out.get(id).v) out.set(id, { reg, v });
+  }
+  return new Map([...out].map(([id, o]) => [id, o.reg]));
 }
 
 function groupTurnBands(inv) {
@@ -362,12 +443,13 @@ function buildAttention({ k, win, regionsTbl, products, opexAccounts, openTotal,
     s: status(k.salesVsBudget),
     text: `Sales ${money(k.sales)} are ${pct(k.salesVsBudget)} vs budget (${money(k.budgetGap)}) and ${pct(k.salesVsPy)} vs ${win.pyLabel}.`,
   });
-  if (region === ALL) {
-    const worst = regionsTbl[0];
+  const inSel = regionsTbl.filter(inRegion(region)); // already sorted worst budget variance first
+  if (inSel.length > 1) {
+    const worst = inSel[0];
     if (worst && worst.salesVsBudget < 0) {
       out.push({ s: status(worst.salesVsBudget), text: `${worst.region} is the furthest behind budget: ${pct(worst.salesVsBudget)} (${money(worst.budgetGap)}).` });
     }
-    const gmDrop = [...regionsTbl].filter((r) => r.pyGmPct !== null).sort((a, b) => (a.gmPct - a.pyGmPct) - (b.gmPct - b.pyGmPct))[0];
+    const gmDrop = [...inSel].filter((r) => r.pyGmPct !== null).sort((a, b) => (a.gmPct - a.pyGmPct) - (b.gmPct - b.pyGmPct))[0];
     if (gmDrop && gmDrop.gmPct < gmDrop.pyGmPct) {
       out.push({ s: { level: "warning", icon: "!", label: "Watch" }, text: `${gmDrop.region} gross margin fell ${pp(gmDrop.gmPct, gmDrop.pyGmPct)} to ${pct(gmDrop.gmPct, 1, false)}.` });
     }

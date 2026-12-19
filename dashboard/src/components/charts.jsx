@@ -58,9 +58,85 @@ export function TrendChart({ t, rows, win, title, subtitle }) {
 
 /* ---------------------------------------------------------------- diverging change bars */
 
-export function ChangeBars({ t, rows, title, subtitle, nameLabel, height }) {
+/** Legend for the region split: swatch beside text, text stays in text ink. */
+export function RegionLegend({ regions, colors }) {
+  return (
+    <p className="legend-note">
+      {regions.map((r) => (
+        <span key={r} className="legend-item"><span className="sw" style={{ background: colors[r].color }} />{r}</span>
+      ))}
+    </p>
+  );
+}
+
+/** One small chart per region. Each panel has its own y-scale because regions differ ~200x in size. */
+export function TrendSmallMultiples({ t, series, win, colors, title, subtitle }) {
+  const [showTable, setShowTable] = useState(false);
+  return (
+    <Card title={title} subtitle={subtitle} aside={<TableToggle showTable={showTable} setShowTable={setShowTable} />}>
+      {showTable ? (
+        <div className="table-scroll">
+          <table className="tbl tbl-tight">
+            <thead><tr><th>Month</th>{series.map((s) => <th key={s.region} className="num" colSpan={2}>{s.region}</th>)}</tr>
+              <tr><th />{series.map((s) => <React.Fragment key={s.region}><th className="num">Actual</th><th className="num">Budget</th></React.Fragment>)}</tr></thead>
+            <tbody>
+              {series[0]?.rows.map((row, i) => (
+                <tr key={row.period}><td>{row.period}</td>
+                  {series.map((s) => (
+                    <React.Fragment key={s.region}>
+                      <td className="num">{s.rows[i].actual === null ? "–" : money(s.rows[i].actual)}</td>
+                      <td className="num">{money(s.rows[i].budget)}</td>
+                    </React.Fragment>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : (
+        <div className="multiples">
+          {series.map(({ region, rows }) => {
+            const first = rows.find((r) => r.period === win.cur[0])?.label;
+            const last = rows.find((r) => r.period === win.cur.at(-1))?.label;
+            const inWin = rows.filter((r) => win.cur.includes(r.period));
+            const act = inWin.reduce((s, r) => s + (r.actual ?? 0), 0);
+            const bud = inWin.reduce((s, r) => s + r.budget, 0);
+            return (
+              <div key={region} className="multiple">
+                <div className="multiple-head">
+                  <span><span className="sw" style={{ background: colors[region].color }} /><b>{region}</b></span>
+                  <span className="muted small">{money(act)} · {pct(bud ? act / bud - 1 : null)} vs budget</span>
+                </div>
+                <ResponsiveContainer width="100%" height={150}>
+                  <LineChart data={rows} margin={{ top: 6, right: 8, left: 0, bottom: 0 }}>
+                    <CartesianGrid stroke={t.grid} vertical={false} />
+                    {first && last && <ReferenceArea x1={first} x2={last} fill={t.wash} stroke="none" />}
+                    <XAxis dataKey="label" {...axisProps(t)} interval={11} tick={{ fill: t.ink2, fontSize: 10 }} />
+                    <YAxis {...axisProps(t)} tickFormatter={(v) => money(v, 1)} axisLine={false} width={46} tick={{ fill: t.ink2, fontSize: 10 }} tickCount={3} />
+                    <Tooltip cursor={{ stroke: t.axis }} content={<ChartTooltip rows={(p) => [
+                      [`${region}, ${p.label}`, ""],
+                      ["Actual", p.actual === null ? "no actuals" : money(p.actual), colors[region].color],
+                      ["Budget", money(p.budget), t.ink2],
+                    ]} />} />
+                    <Line dataKey="budget" stroke={t.ink2} strokeWidth={1.5} strokeDasharray="6 4" dot={false} isAnimationActive={false} />
+                    <Line dataKey="actual" stroke={colors[region].color} strokeWidth={2} dot={false} connectNulls={false} isAnimationActive={false}
+                      activeDot={{ r: 4, stroke: t.surface, strokeWidth: 2 }} />
+                  </LineChart>
+                </ResponsiveContainer>
+              </div>
+            );
+          })}
+        </div>
+      )}
+      <p className="legend-note"><span className="line-key" style={{ background: t.ink2 }} />Budget (dashed) · coloured line = actual sales · each panel has its own scale</p>
+    </Card>
+  );
+}
+
+export function ChangeBars({ t, rows, title, subtitle, nameLabel, height, split, colors }) {
   const [showTable, setShowTable] = useState(false);
   const data = [...rows].sort((a, b) => b.change - a.change);
+  if (split) return <ChangeBarsSplit {...{ t, data, title, subtitle, nameLabel, height, split, colors, showTable, setShowTable }} />;
   return (
     <Card title={title} subtitle={subtitle} aside={<TableToggle showTable={showTable} setShowTable={setShowTable} />}>
       {showTable ? (
@@ -98,6 +174,97 @@ export function ChangeBars({ t, rows, title, subtitle, nameLabel, height }) {
       <p className="legend-note"><span className="sw" style={{ background: t.up }} /> growth vs prior year
         <span className="sw" style={{ background: t.down, marginLeft: 12 }} /> decline vs prior year</p>
     </Card>
+  );
+}
+
+/** Each product's change vs prior year, stacked by the regions that drove it (growth right, decline left). */
+function ChangeBarsSplit({ t, data, title, subtitle, nameLabel, height, split, colors, showTable, setShowTable }) {
+  return (
+    <Card title={title} subtitle={subtitle} aside={<TableToggle showTable={showTable} setShowTable={setShowTable} />}>
+      {showTable ? (
+        <div className="table-scroll">
+          <table className="tbl tbl-tight">
+            <thead><tr><th>{nameLabel}</th>{split.map((r) => <th key={r} className="num">{r}</th>)}<th className="num">Total change</th></tr></thead>
+            <tbody>{data.map((row) => (
+              <tr key={row.key}><td>{row.key}</td>{split.map((r) => <td key={r} className="num">{money(row[r] ?? 0)}</td>)}
+                <td className="num"><b>{money(row.change)}</b></td></tr>
+            ))}</tbody>
+          </table>
+        </div>
+      ) : (
+        <ResponsiveContainer width="100%" height={height || Math.max(220, data.length * 26 + 40)}>
+          <BarChart data={data} layout="vertical" stackOffset="sign" margin={{ top: 4, right: 24, left: 8, bottom: 4 }} barCategoryGap={4}>
+            <CartesianGrid stroke={t.grid} horizontal={false} />
+            <XAxis type="number" {...axisProps(t)} tickFormatter={(v) => money(v, 1)} />
+            <YAxis type="category" dataKey="key" {...axisProps(t)} width={150} axisLine={false} interval={0} />
+            <ReferenceLine x={0} stroke={t.axis} />
+            <Tooltip cursor={{ fill: t.wash }} content={<ChartTooltip rows={(p) => [
+              [`${p.key}: ${money(p.change)} (${pct(p.changePct)})`, ""],
+              ...split.filter((r) => Math.abs(p[r] ?? 0) >= 0.5).map((r) => [r, money(p[r]), colors[r].color]),
+            ]} />} />
+            {split.map((r) => (
+              <Bar key={r} dataKey={r} name={r} stackId="s" fill={colors[r].color} stroke={t.surface} strokeWidth={1}
+                maxBarSize={18} isAnimationActive={false} />
+            ))}
+          </BarChart>
+        </ResponsiveContainer>
+      )}
+      <RegionLegend regions={split} colors={colors} />
+    </Card>
+  );
+}
+
+/** Columns stacked by region (open order book). */
+export function StackedColumns({ t, rows, x, split, colors, height = 200, tooltipTitle }) {
+  const [showTable, setShowTable] = useState(false);
+  return (
+    <>
+      <div className="right"><TableToggle showTable={showTable} setShowTable={setShowTable} /></div>
+      {showTable ? (
+        <div className="table-scroll">
+          <table className="tbl tbl-tight">
+            <thead><tr><th>{x}</th>{split.map((r) => <th key={r} className="num">{r}</th>)}<th className="num">Total</th></tr></thead>
+            <tbody>{rows.map((row) => (
+              <tr key={row[x]}><td>{row[x]}</td>{split.map((r) => <td key={r} className="num">{full(row[r] ?? 0)}</td>)}<td className="num"><b>{full(row.amount)}</b></td></tr>
+            ))}</tbody>
+          </table>
+        </div>
+      ) : (
+        <ResponsiveContainer width="100%" height={height}>
+          <BarChart data={rows} margin={{ top: 18, right: 8, left: 0, bottom: 0 }} barCategoryGap={2}>
+            <CartesianGrid stroke={t.grid} vertical={false} />
+            <XAxis dataKey={x} {...axisProps(t)} interval={0} fontSize={11} />
+            <YAxis {...axisProps(t)} tickFormatter={(v) => money(v, 1)} axisLine={false} width={52} domain={[0, "auto"]} allowDataOverflow />
+            <Tooltip cursor={{ fill: t.wash }} content={<ChartTooltip rows={(p) => [
+              [`${tooltipTitle} ${p[x]}: ${money(p.amount)}`, ""],
+              ...split.filter((r) => Math.abs(p[r] ?? 0) >= 0.5).map((r) => [r, money(p[r]), colors[r].color]),
+            ]} />} />
+            {split.map((r) => (
+              <Bar key={r} dataKey={r} name={r} stackId="s" fill={colors[r].color} stroke={t.surface} strokeWidth={1}
+                maxBarSize={24} isAnimationActive={false} />
+            ))}
+          </BarChart>
+        </ResponsiveContainer>
+      )}
+      <RegionLegend regions={split} colors={colors} />
+    </>
+  );
+}
+
+/** Thin segmented bar for table cells: one row's total split by region (hover a part for its value). */
+export function InlineStack({ row, split, colors, max, field = (r) => r }) {
+  const totalWidth = max > 0 ? Math.max(0, Math.min(1, split.reduce((s, r) => s + Math.max(0, row[field(r)] ?? 0), 0) / max)) : 0;
+  const sum = split.reduce((s, r) => s + Math.max(0, row[field(r)] ?? 0), 0);
+  return (
+    <span className="inline-stack" role="img"
+      aria-label={split.map((r) => `${r} ${money(row[field(r)] ?? 0)}`).join(", ")}>
+      <span className="inline-stack-fill" style={{ width: `${totalWidth * 100}%` }}>
+        {split.map((r) => {
+          const v = Math.max(0, row[field(r)] ?? 0);
+          return v > 0 ? <span key={r} style={{ flexGrow: v / sum, background: colors[r].color }} title={`${r}: ${full(v)}`} /> : null;
+        })}
+      </span>
+    </span>
   );
 }
 

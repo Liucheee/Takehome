@@ -92,6 +92,16 @@ The dashboard loads 11 small pre-aggregated files instead of the 12 MB fact tabl
 
 - **Reporting month** is `YYYYMM`. It defaults to **May 2012**, the latest month that has actuals (HistoryFlag = 1 and sales recorded). **The data does not confirm that May 2012 is a closed month**, so the page says so and you can pick an earlier month. Budgets run to December 2012.
 - **Year to date / Month** switches the comparison period. Prior year means the same months one year earlier.
+- **Region filter.** Tick any combination of regions. Click a chip to include or exclude a region, double-click it to show only that region, or click a row in the region table. All headline figures, call-outs and breakdowns follow the selection.
+- **Split charts by region.** Breaks every breakdown down by region:
+  - the monthly trend becomes one small chart per region, each with its own scale;
+  - product-group changes are stacked by the region that drove them;
+  - channel sales, expense groups and the open-order book are split by region;
+  - customer rows show their region.
+
+  Each region keeps the same colour everywhere, whatever is selected.
+- **Shareable views.** The filter state is kept in the URL, e.g. `?regions=Asia,Europe&split=1`.
+- **Region checks in the browser.** Each time the filters change, the dashboard checks that the regional pieces add up to the totals shown.
 - **Budget** is the sales budget for each region and month, compared with *Sales Amount* on invoiced lines.
 - **Gross margin** is Sales Amount minus Sales Cost Amount. **Margin after opex** is gross margin minus operating expenses from `Expenses.csv`.
 - **Amounts** are in the common sample currency, with no currency symbol.

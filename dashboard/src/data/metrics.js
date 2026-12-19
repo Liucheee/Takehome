@@ -33,7 +33,36 @@ export function comparisonWindow(calendar, period, mode) {
   return { cur, py, label, pyLabel, hasPy: py.length === cur.length && py.length > 0 };
 }
 
-const inRegion = (region) => (r) => region === ALL || r.region === region;
+/**
+ * A region selection is ALL, a single region name, or an array of region names.
+ * Every function below accepts any of the three.
+ */
+export function inRegion(region) {
+  if (region === ALL) return () => true;
+  if (Array.isArray(region)) {
+    const set = new Set(region);
+    return (r) => set.has(r.region);
+  }
+  return (r) => r.region === region;
+}
+
+/** Turn the UI's list of ticked regions into a selection (ALL when every region is ticked). */
+export function toSelection(selected, allRegions) {
+  return selected.length === allRegions.length ? ALL : [...selected];
+}
+
+export function selectionLabel(sel) {
+  if (sel === ALL) return ALL;
+  const list = Array.isArray(sel) ? sel : [sel];
+  return list.length <= 3 ? list.join(", ") : `${list.length} regions`;
+}
+
+/** Regions covered by a selection, in a stable order. */
+export function regionsOf(sel, allRegions) {
+  if (sel === ALL) return allRegions;
+  const list = Array.isArray(sel) ? sel : [sel];
+  return allRegions.filter((r) => list.includes(r));
+}
 
 export function total(rows, months, field, region = ALL) {
   const set = new Set(months);
@@ -159,11 +188,53 @@ export function expenseAccounts(data, win) {
   }).sort((a, b) => b.variance - a.variance);
 }
 
+/** Open order amount by order month; each row also carries one field per region (for the split view). */
 export function openOrderBook(data, region) {
   const rows = data.region_month.filter((r) => inRegion(region)(r) && r.open_lines > 0);
   const byPeriod = new Map();
-  rows.forEach((r) => byPeriod.set(r.period, (byPeriod.get(r.period) || 0) + r.open_orders));
-  return [...byPeriod].map(([period, amount]) => ({ period, amount })).sort((a, b) => a.period.localeCompare(b.period));
+  rows.forEach((r) => {
+    const o = byPeriod.get(r.period) || { period: r.period, amount: 0 };
+    o.amount += r.open_orders;
+    o[r.region] = (o[r.region] || 0) + r.open_orders;
+    byPeriod.set(r.period, o);
+  });
+  return [...byPeriod.values()].sort((a, b) => a.period.localeCompare(b.period));
+}
+
+/* ------------------------------------------------------------------ region split */
+
+/** One monthly sales-vs-budget series per region (small multiples). */
+export function trendByRegion(data, regions, calendar) {
+  return regions.map((region) => ({ region, rows: monthlyTrend(data, region, calendar) }));
+}
+
+/**
+ * compareBy for the whole selection, plus each member's change and sales split by region
+ * as fields `<region>` (change) and `sales:<region>` (sales) for stacked charts.
+ */
+export function compareBySplit(rows, win, keyFn, regions, extra) {
+  const total = compareBy(rows, win, keyFn, regions, extra);
+  const byKey = new Map(total.map((r) => [r.key, { ...r }]));
+  for (const region of regions) {
+    for (const r of compareBy(rows, win, keyFn, region, extra)) {
+      const o = byKey.get(r.key);
+      o[region] = r.change;
+      o[`sales:${region}`] = r.sales;
+    }
+  }
+  return [...byKey.values()];
+}
+
+/** Expense group actuals split by region. */
+export function expenseByGroupSplit(data, win, regions) {
+  const total = expenseByGroup(data, win, regions);
+  return total.map((g) => {
+    const o = { ...g };
+    for (const region of regions) {
+      o[region] = expenseByGroup(data, win, region).find((x) => x.group === g.group)?.actual ?? 0;
+    }
+    return o;
+  });
 }
 
 /**
@@ -183,8 +254,14 @@ export function reconcileView(data, win, region) {
     ["Channel breakdown sales = KPI sales", total(data.channel_month, months, "sales", region), sales, tolFor(nRows(data.channel_month))],
     ["Customer breakdown sales = KPI sales", total(data.customer_month, months, "sales", region), sales, tolFor(nRows(data.customer_month))],
     ["Product breakdown margin = KPI margin", total(data.product_month, months, "margin", region), margin, tolFor(nRows(data.product_month))],
-    ["Region table sales = KPI sales", preciseSum(regionTable(data, win).filter((r) => region === ALL || r.region === region).map((r) => r.sales)), sales, tol],
+    ["Region table sales = KPI sales", preciseSum(regionTable(data, win).filter(inRegion(region)).map((r) => r.sales)), sales, tol],
   ];
+  // The region split must add back to the total for the selection (no region lost or counted twice).
+  const regions = [...new Set(data.region_month.filter(inRegion(region)).map((r) => r.region))];
+  checks.push(["Region split of sales adds up to KPI sales", preciseSum(regions.map((r) => total(data.region_month, months, "sales", r))), sales, tol]);
+  checks.push(["Region split of opex adds up to KPI opex", preciseSum(regions.map((r) => total(data.expense_month, months, "actual", r))), opex, tol]);
+  checks.push(["Region split of product sales adds up to KPI sales",
+    preciseSum(regions.map((r) => total(data.product_month, months, "sales", r))), sales, tolFor(nRows(data.product_month))]);
   if (region === ALL) {
     checks.push(["Expense account detail = KPI opex", total(data.expense_account_month, months, "actual", ALL), opex, tolFor(nRows(data.expense_account_month))]);
   }

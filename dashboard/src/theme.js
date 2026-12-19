@@ -22,6 +22,25 @@ export const THEMES = {
   },
 };
 
+// Categorical slots in the validated order (adjacent pairs pass CVD checks in both modes).
+const CATEGORICAL = {
+  light: ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2", "#ec4647"],
+  dark: ["#338ced", "#e76624", "#00a888", "#d28e05", "#e24d8b", "#0aac23", "#9887ef", "#eb6263"],
+};
+// Text that sits inside a filled categorical mark: near-black on yellow, white elsewhere.
+const ON_FILL = ["#ffffff", "#ffffff", "#ffffff", "#0b0b0b", "#ffffff", "#ffffff", "#ffffff", "#ffffff"];
+
+/**
+ * Colour follows the region, never its rank or the current filter: the full region list
+ * is sorted once and each region keeps its slot whatever is selected.
+ */
+export function regionColors(t, allRegions) {
+  const slots = t === THEMES.dark ? CATEGORICAL.dark : CATEGORICAL.light;
+  const sorted = [...allRegions].sort();
+  if (sorted.length > slots.length) throw new Error("More regions than categorical slots: fold into 'Other'");
+  return Object.fromEntries(sorted.map((r, i) => [r, { color: slots[i], onFill: ON_FILL[i] }]));
+}
+
 export function useTheme() {
   const q = typeof window !== "undefined" ? window.matchMedia("(prefers-color-scheme: dark)") : null;
   const [dark, setDark] = useState(q ? q.matches : false);
