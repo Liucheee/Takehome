@@ -7,9 +7,11 @@
    rounding error).  Row counts of invoiced lines are reconciled too.
 3. Write ``manifest.json`` with each file's SHA-256 and control totals so the
    dashboard can independently re-verify what it loads.
-4. Publish atomically: all files are written to a staging folder and only
+4. Publish all-or-nothing: every file is written to a staging folder and only
    swapped into the dashboard's data folder after every check has passed.
-   If anything fails, the previously published data is left untouched.
+   If a check fails, the previously published data is left untouched.  The
+   swap itself is two folder renames, not one atomic step; if the second
+   rename fails, the previous data is moved back (see ``_publish``).
 """
 
 from __future__ import annotations
@@ -109,13 +111,24 @@ def _sha256(b: bytes) -> str:
 
 
 def _publish(staging: Path, target: Path) -> None:
+    """Swap ``staging`` in as ``target``, restoring the old ``target`` if the swap fails.
+
+    Between the two renames ``target`` briefly does not exist, so a dashboard
+    loading at that instant gets an error rather than mixed old/new files.
+    """
     previous = target.with_name(target.name + ".previous")
     if previous.exists():
         shutil.rmtree(previous)
-    if target.exists():
+    had_previous = target.exists()
+    if had_previous:
         os.replace(target, previous)
-    os.replace(staging, target)
-    if previous.exists():
+    try:
+        os.replace(staging, target)
+    except OSError:
+        if had_previous:
+            os.replace(previous, target)  # roll back: put the last good data back
+        raise
+    if had_previous:
         shutil.rmtree(previous)
 
 
@@ -139,7 +152,7 @@ def load(
     controls = reconcile(blobs, extract_manifest["control_totals"], report)
 
     # Cross-dataset: the same measure must agree across every file it appears in
-    for column, source in [("sales", "sales_amount"), ("margin", "sales_margin")]:
+    for column in ["sales", "margin"]:
         totals = {d: controls[d][column]["total"] for d in controls if column in controls[d]}
         tol = sum(controls[d][column]["tolerance"] for d in totals)
         spread = max(totals.values()) - min(totals.values())

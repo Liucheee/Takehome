@@ -7,6 +7,7 @@ run never touches the published dashboard data.
 from __future__ import annotations
 
 import json
+import os
 import shutil
 from pathlib import Path
 
@@ -16,7 +17,7 @@ import pytest
 from etl import config
 from etl.config import TableSpec
 from etl.dq import DataQualityError, DQReport
-from etl.load import reconcile
+from etl.load import _publish, reconcile
 from etl.pipeline import run
 from etl.transform import safe_join
 from etl.validate import resolve_duplicate_keys
@@ -85,6 +86,31 @@ def test_reconcile_fails_when_output_total_drifts(monkeypatch):
     report = DQReport()
     reconcile({"x": _blob([100.0, 50.0])}, {"sales_amount": 150.004}, report)  # within rounding tolerance
     assert not report.failures()
+
+
+# ---------------------------------------------------------------- publishing
+
+
+def test_publish_restores_previous_data_if_swap_fails(tmp_path, monkeypatch):
+    target = tmp_path / "data"
+    target.mkdir()
+    (target / "manifest.json").write_text("last known good")
+    staging = tmp_path / "data.staging"
+    staging.mkdir()
+    (staging / "manifest.json").write_text("new")
+
+    real_replace = os.replace
+
+    def fail_on_staging(src, dst):
+        if Path(src) == staging:
+            raise OSError("simulated failure swapping staging in")
+        real_replace(src, dst)
+
+    monkeypatch.setattr("etl.load.os.replace", fail_on_staging)
+    with pytest.raises(OSError):
+        _publish(staging, target)
+    assert (target / "manifest.json").read_text() == "last known good"
+    assert not (tmp_path / "data.previous").exists()
 
 
 # ---------------------------------------------------------------- end to end

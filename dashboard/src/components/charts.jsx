@@ -15,6 +15,7 @@ import {
   YAxis,
 } from "recharts";
 import { money, pct, full } from "../format.js";
+import { trendWindowTotal } from "../data/metrics.js";
 import { Card, ChartTooltip, TableToggle } from "./ui.jsx";
 
 const axisProps = (t) => ({
@@ -48,7 +49,7 @@ export function TrendChart({ t, rows, win, title, subtitle }) {
                   <td>{r.period}</td>
                   <td className="num">{r.actual === null ? "No actuals" : full(r.actual)}</td>
                   <td className="num">{full(r.budget)}</td>
-                  <td className="num">{r.actual === null ? "–" : pct(r.actual / r.budget - 1)}</td>
+                  <td className="num">{pct(r.vsBudget)}</td>
                 </tr>
               ))}
             </tbody>
@@ -77,7 +78,7 @@ export function TrendChart({ t, rows, win, title, subtitle }) {
                   rows={(p) => [
                     ["Actual sales", p.actual === null ? "No actuals" : money(p.actual), t.series1],
                     ["Budget", money(p.budget), t.ink2],
-                    ["Sales vs budget", p.actual === null ? "–" : pct(p.actual / p.budget - 1)],
+                    ["Sales vs budget", pct(p.vsBudget)],
                   ]}
                 />
               }
@@ -172,9 +173,7 @@ export function TrendSmallMultiples({ t, series, win, colors, title, subtitle })
           {series.map(({ region, rows }) => {
             const first = rows.find((r) => r.period === win.cur[0])?.label;
             const last = rows.find((r) => r.period === win.cur.at(-1))?.label;
-            const inWin = rows.filter((r) => win.cur.includes(r.period));
-            const act = inWin.reduce((s, r) => s + (r.actual ?? 0), 0);
-            const bud = inWin.reduce((s, r) => s + r.budget, 0);
+            const selected = trendWindowTotal(rows, win.cur);
             return (
               <div key={region} className="multiple">
                 <div className="multiple-head">
@@ -183,7 +182,7 @@ export function TrendSmallMultiples({ t, series, win, colors, title, subtitle })
                     <b>{region}</b>
                   </span>
                   <span className="muted small">
-                    {money(act)} · {pct(bud ? act / bud - 1 : null)} vs budget
+                    {money(selected.actual)} · {pct(selected.vsBudget)} vs budget
                   </span>
                 </div>
                 <ResponsiveContainer width="100%" height={150}>

@@ -9,10 +9,11 @@ region-month budget can never be repeated across many sales lines.
 
 from __future__ import annotations
 
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 import pandas as pd
 
+from .config import JOIN_TOTAL_TOLERANCE, SLOW_MOVER_MAX_TURNS, SLOW_MOVERS_PUBLISHED
 from .dq import DQReport, exact_sum
 
 STAGE = "transform"
@@ -53,7 +54,8 @@ def safe_join(
     )
     report.gate(STAGE)
 
-    rename = {r: l for l, r in zip(left_on, right_on) if l != r}
+    # Give the lookup's key columns the left table's names so the merge can use `on=`.
+    rename = {right_col: left_col for left_col, right_col in zip(left_on, right_on) if left_col != right_col}
     right = right.rename(columns=rename)
     before_rows = len(left)
     before = {m: exact_sum(left[m].tolist()) for m in measures}
@@ -61,7 +63,7 @@ def safe_join(
     out = left.merge(right, how="left", on=left_on, validate="many_to_one", indicator="_match")
 
     after = {m: exact_sum(out[m].tolist()) for m in measures}
-    drift = {m: after[m] - before[m] for m in measures if abs(after[m] - before[m]) > 1e-6}
+    drift = {m: after[m] - before[m] for m in measures if abs(after[m] - before[m]) > JOIN_TOTAL_TOLERANCE}
     report.check(
         STAGE,
         f"T02.rows_preserved.{name}",
@@ -73,6 +75,7 @@ def safe_join(
     report.check(STAGE, f"T03.totals_preserved.{name}", f"join '{name}' keeps measure totals", not drift, drift=drift)
 
     unmatched = out["_match"] == "left_only"
+    # Value of unmatched rows, measured on the first measure (e.g. sales) as a size indicator.
     unmatched_value = exact_sum(out.loc[unmatched, measures[0]].tolist()) if measures else None
     if expect_unmatched:
         report.check(
@@ -258,7 +261,8 @@ def build_region_month(t: Dict[str, pd.DataFrame], lines: pd.DataFrame, report: 
     return out.sort_values(["period", "region"]).reset_index(drop=True)
 
 
-def build_expenses(t: Dict[str, pd.DataFrame], report: DQReport) -> pd.DataFrame:
+def build_expenses(t: Dict[str, pd.DataFrame], report: DQReport) -> Tuple[pd.DataFrame, pd.DataFrame]:
+    """Expenses by (month, region, account group) and by (month, account group, account)."""
     e = t["Expenses"][["period", "region", "Account", "ExpenseActual", "ExpenseBudget"]]
     m = ["ExpenseActual", "ExpenseBudget"]
     grp = t["AccountMaster"][["Account", "AccountGroup"]]
@@ -388,7 +392,9 @@ def build_inventory(t: Dict[str, pd.DataFrame]) -> Dict[str, pd.DataFrame]:
         dict(items=("Line Desc 1", "size"), stock_units=("StockOH", "sum"), stock_value=("stock_value", "sum")),
     )
     by_class = by_class.sort_values("turns_floor", na_position="last").reset_index(drop=True)
-    slow = inv[(inv["turns_floor"] < 3) & (inv["stock_value"] > 0)].nlargest(15, "stock_value")
+    slow = inv[(inv["turns_floor"] < SLOW_MOVER_MAX_TURNS) & (inv["stock_value"] > 0)].nlargest(
+        SLOW_MOVERS_PUBLISHED, "stock_value"
+    )
     slow = slow.rename(columns={"Line Desc 1": "item", "StockOH": "stock_units", "ThroughputQty": "throughput_qty"})[
         ["item", "turns_class", "stock_units", "throughput_qty", "stock_value"]
     ]

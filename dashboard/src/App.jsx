@@ -2,26 +2,32 @@ import React, { useEffect, useMemo, useState } from "react";
 import { loadVerifiedData } from "./data/integrity.js";
 import {
   ALL,
+  SLOW_MOVER_MAX_TURNS,
+  STALE_ORDER_MONTHS,
   actualPeriods,
   comparisonWindow,
   compareBy,
   compareBySplit,
+  customerSummary,
   expenseAccounts,
   expenseByGroupSplit,
   inRegion,
+  inventorySummary,
   kpis,
   latestActualPeriod,
   monthlyTrend,
   openOrderBook,
+  openOrderSummary,
+  primaryRegion,
+  receivablesSummary,
   reconcileView,
   regionTable,
   regionsOf,
   selectionLabel,
   toSelection,
   trendByRegion,
-  pct as change,
 } from "./data/metrics.js";
-import { money, pct, pp, full, status } from "./format.js";
+import { STATUS, money, pct, percentDiff, full, status } from "./format.js";
 import { regionColors, useTheme } from "./theme.js";
 import { Card, Delta, InlineBar, StatTile, StatusChip } from "./components/ui.jsx";
 import {
@@ -53,7 +59,8 @@ function Dashboard({ manifest, dqReport, data, checks }) {
   const t = useTheme();
   const calendar = data.calendar;
   const months = useMemo(() => actualPeriods(calendar, data.region_month), [data]);
-  const [period, setPeriod] = useState(() => latestActualPeriod(calendar, data.region_month));
+  const latest = useMemo(() => latestActualPeriod(calendar, data.region_month), [data]);
+  const [period, setPeriod] = useState(latest);
   const [mode, setMode] = useState("ytd");
   const regions = useMemo(() => [...new Set(data.region_month.map((r) => r.region))].sort(), [data]);
   // Filters can be preset from the URL, e.g. ?regions=Asia,Europe&split=1, so a view can be shared.
@@ -106,7 +113,7 @@ function Dashboard({ manifest, dqReport, data, checks }) {
     () => compareBy(data.customer_month, win, (r) => r.customer_id, region),
     [data, win, region],
   );
-  const custRegion = useMemo(() => primaryRegion(data.customer_month, win, region), [data, win, region]);
+  const custRegion = useMemo(() => primaryRegion(data.customer_month, win.cur, region), [data, win, region]);
   const opexGroups = useMemo(() => expenseByGroupSplit(data, win, splitRegions), [data, win, splitRegions]);
   const opexAccounts = useMemo(() => expenseAccounts(data, win), [data, win]);
   const openBook = useMemo(() => openOrderBook(data, region), [data, region]);
@@ -121,53 +128,16 @@ function Dashboard({ manifest, dqReport, data, checks }) {
   }
 
   const sel = calendar.find((c) => c.period === period);
-  const latest = latestActualPeriod(calendar, data.region_month);
 
   // AR + inventory are undated snapshots: shown company-wide, independent of filters.
-  const ar = data.ar_accounts;
-  const arTot = (f) => ar.reduce((s, r) => s + r[f], 0);
-  const arOpen = arTot("open");
-  const arOverdue31 = arTot("d31_60") + arTot("d60_plus");
-  const inv = data.inventory_by_class;
-  const invTotal = inv.reduce((s, r) => s + r.stock_value, 0);
-  const invSlow = inv.filter((r) => r.turns_floor !== null && r.turns_floor < 3).reduce((s, r) => s + r.stock_value, 0);
-  const openTotal = openBook.reduce((s, r) => s + r.amount, 0);
-  const openStale = openBook.filter((r) => r.period < shiftMonths(latest, -5)).reduce((s, r) => s + r.amount, 0);
+  const ar = receivablesSummary(data.ar_accounts);
+  const inv = inventorySummary(data.inventory_by_class);
+  const open = openOrderSummary(openBook, latest);
+  const cust = customerSummary(customers, k.sales, k.pySales);
+  const attention = buildAttention({ k, win, regionsTbl, products, opexAccounts, open, ar, inv, region, cust });
 
-  const topCustomers = [...customers].sort((a, b) => b.sales - a.sales).slice(0, 10);
-  const lost = customers.filter((c) => c.pySales > 0 && c.sales <= 0);
-  const concentration = {
-    top3Share: topCustomers.slice(0, 3).reduce((s, c) => s + c.sales, 0) / k.sales,
-    lostCount: lost.length,
-    lostPySales: lost.reduce((s, c) => s + c.pySales, 0),
-    activeNow: customers.filter((c) => c.sales > 0).length,
-    activePy: customers.filter((c) => c.pySales > 0).length,
-  };
-  const attention = buildAttention({
-    k,
-    win,
-    regionsTbl,
-    products,
-    opexAccounts,
-    openTotal,
-    openStale,
-    arOpen,
-    arOverdue31,
-    invTotal,
-    invSlow,
-    region,
-    concentration,
-  });
-
-  // Presentation grouping of the 25 narrow stock-turn bands into 6 readable ones (totals unchanged).
-  const invBands = groupTurnBands(inv);
-
-  const decliners = [...customers]
-    .filter((c) => c.pySales > 0)
-    .sort((a, b) => a.change - b.change)
-    .slice(0, 8);
-  const maxCust = Math.max(...topCustomers.map((c) => c.sales), 1);
-  const pyRegion = primaryRegion(data.customer_month, { cur: win.py }, region); // where lost customers used to buy
+  const maxCust = Math.max(...cust.top10.map((c) => c.sales), 1);
+  const pyRegion = primaryRegion(data.customer_month, win.py, region); // where lost customers used to buy
   const maxOpex = Math.max(...opexGroups.map((g) => g.actual), 1);
   const channelRows = [...channels].sort((a, b) => b.sales - a.sales);
   const maxChannel = Math.max(...channelRows.map((c) => c.sales), 1);
@@ -264,7 +234,7 @@ function Dashboard({ manifest, dqReport, data, checks }) {
         </StatTile>
         <StatTile label="Gross margin" value={pct(k.gmPct, 1, false)}>
           <span className="muted">{money(k.margin)} margin</span>
-          <Delta value={k.gmPct - k.pyGmPct} text={pp(k.gmPct, k.pyGmPct)} suffix="vs prior year" />
+          <Delta value={k.gmChange} text={percentDiff(k.gmPct, k.pyGmPct)} suffix="vs prior year" />
         </StatTile>
         <StatTile label="Operating expenses" value={money(k.opex)}>
           <Delta
@@ -273,24 +243,18 @@ function Dashboard({ manifest, dqReport, data, checks }) {
             text={pct(k.opexVsBudget)}
             suffix={`vs budget ${money(k.opexBudget)}`}
           />
-          <Delta
-            value={change(k.opex, k.pyOpex)}
-            higherIsBetter={false}
-            text={pct(change(k.opex, k.pyOpex))}
-            suffix="vs prior year"
-          />
+          <Delta value={k.opexVsPy} higherIsBetter={false} text={pct(k.opexVsPy)} suffix="vs prior year" />
         </StatTile>
         <StatTile label="Margin after opex" value={money(k.contribution)}>
-          <span className="muted">{pct(k.contribution / k.sales, 1, false)} of sales</span>
-          <Delta
-            value={k.contribution - k.pyContribution}
-            text={money(k.contribution - k.pyContribution)}
-            suffix="vs prior year"
-          />
+          <span className="muted">{pct(k.contributionPct, 1, false)} of sales</span>
+          <Delta value={k.contributionChange} text={money(k.contributionChange)} suffix="vs prior year" />
         </StatTile>
-        <StatTile label="Open order book" value={money(openTotal)}>
+        <StatTile label="Open order book" value={money(open.total)}>
           <span className="muted">{label}, all order months</span>
-          <Delta value={-openStale} text={`${pct(openStale / openTotal, 0, false)} dated 6+ months before ${latest}`} />
+          <Delta
+            value={-open.stale}
+            text={`${pct(open.staleShare, 0, false)} dated ${STALE_ORDER_MONTHS}+ months before ${latest}`}
+          />
         </StatTile>
       </section>
 
@@ -379,7 +343,7 @@ function Dashboard({ manifest, dqReport, data, checks }) {
                     </td>
                     <td className="num">{pct(r.gmPct, 1, false)}</td>
                     <td className="num">
-                      <Delta value={r.pyGmPct === null ? null : r.gmPct - r.pyGmPct} text={pp(r.gmPct, r.pyGmPct)} />
+                      <Delta value={r.gmChange} text={percentDiff(r.gmPct, r.pyGmPct)} />
                     </td>
                     <td className="num">
                       <Delta value={r.opexVsBudget} higherIsBetter={false} text={pct(r.opexVsBudget)} />
@@ -451,7 +415,7 @@ function Dashboard({ manifest, dqReport, data, checks }) {
                       </td>
                       <td className="num">{pct(c.gmPct, 1, false)}</td>
                       <td className="num">
-                        <Delta value={c.pyGmPct === null ? null : c.gmPct - c.pyGmPct} text={pp(c.gmPct, c.pyGmPct)} />
+                        <Delta value={c.gmChange} text={percentDiff(c.gmPct, c.pyGmPct)} />
                       </td>
                     </tr>
                   );
@@ -464,7 +428,7 @@ function Dashboard({ manifest, dqReport, data, checks }) {
 
         <Card
           title="Top 10 customers by sales"
-          subtitle={`${win.label} · ${label} · ${pct(topCustomers.reduce((s, c) => s + c.sales, 0) / k.sales, 0, false)} of sales`}
+          subtitle={`${win.label} · ${label} · ${pct(cust.top10Share, 0, false)} of sales`}
         >
           <table className="tbl">
             <thead>
@@ -476,7 +440,7 @@ function Dashboard({ manifest, dqReport, data, checks }) {
               </tr>
             </thead>
             <tbody>
-              {topCustomers.map((c) => (
+              {cust.top10.map((c) => (
                 <tr key={c.key}>
                   <td>
                     {custDim.get(c.key)?.name ?? c.key}
@@ -515,7 +479,7 @@ function Dashboard({ manifest, dqReport, data, checks }) {
               </tr>
             </thead>
             <tbody>
-              {decliners.map((c) => (
+              {cust.decliners.map((c) => (
                 <tr key={c.key}>
                   <td>
                     {custDim.get(c.key)?.name ?? c.key}
@@ -569,11 +533,7 @@ function Dashboard({ manifest, dqReport, data, checks }) {
                     />
                   </td>
                   <td className="num">
-                    <Delta
-                      value={change(g.actual, g.pyActual)}
-                      higherIsBetter={false}
-                      text={pct(change(g.actual, g.pyActual))}
-                    />
+                    <Delta value={g.actualVsPy} higherIsBetter={false} text={pct(g.actualVsPy)} />
                   </td>
                 </tr>
               ))}
@@ -625,12 +585,12 @@ function Dashboard({ manifest, dqReport, data, checks }) {
           subtitle="Undated snapshot (no as-of date in the data) · All regions · Not affected by filters"
         >
           <SegmentedBar
-            total={arOpen}
+            total={ar.open}
             parts={[
-              { name: "Current", value: arTot("current"), color: t.ordinal[1], textColor: "#0b0b0b" },
-              { name: "1–30 days", value: arTot("d1_30"), color: t.ordinal[2], textColor: "#ffffff" },
-              { name: "31–60 days", value: arTot("d31_60"), color: t.ordinal[3], textColor: "#ffffff" },
-              { name: "60+ days", value: arTot("d60_plus"), color: t.ordinal[5], textColor: "#ffffff" },
+              { name: "Current", value: ar.current, color: t.ordinal[1], textColor: "#0b0b0b" },
+              { name: "1–30 days", value: ar.d1_30, color: t.ordinal[2], textColor: "#ffffff" },
+              { name: "31–60 days", value: ar.d31_60, color: t.ordinal[3], textColor: "#ffffff" },
+              { name: "60+ days", value: ar.d60_plus, color: t.ordinal[5], textColor: "#ffffff" },
             ]}
           />
           <h3>Largest balances overdue 31+ days</h3>
@@ -644,28 +604,25 @@ function Dashboard({ manifest, dqReport, data, checks }) {
               </tr>
             </thead>
             <tbody>
-              {[...ar]
-                .sort((a, b) => b.d31_60 + b.d60_plus - (a.d31_60 + a.d60_plus))
-                .slice(0, 5)
-                .map((r) => (
-                  <tr key={r.ar_account}>
-                    <td>{r.name}</td>
-                    <td className="num">{money(r.open)}</td>
-                    <td className="num">{money(r.d31_60)}</td>
-                    <td className="num">{money(r.d60_plus)}</td>
-                  </tr>
-                ))}
+              {ar.mostOverdue.map((r) => (
+                <tr key={r.ar_account}>
+                  <td>{r.name}</td>
+                  <td className="num">{money(r.open)}</td>
+                  <td className="num">{money(r.d31_60)}</td>
+                  <td className="num">{money(r.d60_plus)}</td>
+                </tr>
+              ))}
             </tbody>
           </table>
         </Card>
 
         <Card
           title="Inventory value by stock-turn band"
-          subtitle={`Undated snapshot at cost · All regions · Not affected by filters · ${money(invTotal)} total, ${pct(invSlow / invTotal, 0, false)} turns under 3 times a year`}
+          subtitle={`Undated snapshot at cost · All regions · Not affected by filters · ${money(inv.total)} total, ${pct(inv.slowShare, 0, false)} turns under ${SLOW_MOVER_MAX_TURNS} times a year`}
         >
           <Columns
             t={t}
-            rows={invBands}
+            rows={inv.bands}
             x="band"
             y="stock_value"
             color={t.series1}
@@ -674,11 +631,11 @@ function Dashboard({ manifest, dqReport, data, checks }) {
             tooltipRows={(p) => [
               [`${p.band} turns a year`, ""],
               ["Stock value", money(p.stock_value)],
-              ["Share", pct(p.stock_value / invTotal, 0, false)],
+              ["Share", pct(p.share, 0, false)],
               ["Items", p.items],
             ]}
           />
-          <h3>Slow movers (under 3 turns a year) by stock value</h3>
+          <h3>Slow movers (under {SLOW_MOVER_MAX_TURNS} turns a year) by stock value</h3>
           <table className="tbl tbl-tight">
             <thead>
               <tr>
@@ -701,7 +658,7 @@ function Dashboard({ manifest, dqReport, data, checks }) {
 
         <Card
           title="Open order book by order month (YYYYMM)"
-          subtitle={`${label} · ${money(openTotal)} open, of which ${money(openStale)} is dated 6+ months before the latest actuals month (${latest})`}
+          subtitle={`${label} · ${money(open.total)} open, of which ${money(open.stale)} is dated ${STALE_ORDER_MONTHS}+ months before the latest actuals month (${latest})`}
           className="span-2"
         >
           {split ? (
@@ -722,7 +679,7 @@ function Dashboard({ manifest, dqReport, data, checks }) {
               y="amount"
               color={t.series1}
               height={200}
-              labelFormat={(v) => (v > openTotal * 0.05 ? money(v) : "")}
+              labelFormat={(v) => (v > open.total * 0.05 ? money(v) : "")}
               tooltipRows={(p) => [
                 [p.period, ""],
                 ["Open orders", full(p.amount)],
@@ -758,71 +715,19 @@ function Dashboard({ manifest, dqReport, data, checks }) {
   );
 }
 
-/** Region with the most sales for each customer in the window (customers sit in one region per year). */
-function primaryRegion(rows, win, region) {
-  const set = new Set(win.cur);
-  const keep = inRegion(region);
-  const best = new Map();
-  for (const r of rows) {
-    if (!set.has(r.period) || !keep(r)) continue;
-    const k = `${r.customer_id}|${r.region}`;
-    best.set(k, (best.get(k) || 0) + r.sales);
-  }
-  const out = new Map();
-  for (const [k, v] of best) {
-    const [id, reg] = k.split("|");
-    if (!out.has(id) || v > out.get(id).v) out.set(id, { reg, v });
-  }
-  return new Map([...out].map(([id, o]) => [id, o.reg]));
-}
-
-function groupTurnBands(inv) {
-  const bands = [
-    ["Under 3", 0, 3],
-    ["3–6", 3, 6],
-    ["6–12", 6, 12],
-    ["12–24", 12, 24],
-    ["24–48", 24, 48],
-    ["48+", 48, Infinity],
-  ];
-  const out = bands.map(([band]) => ({ band, stock_value: 0, items: 0 }));
-  const unclassified = { band: "Unclassified", stock_value: 0, items: 0 };
-  for (const r of inv) {
-    const i = r.turns_floor === null ? -1 : bands.findIndex(([, lo, hi]) => r.turns_floor >= lo && r.turns_floor < hi);
-    const target = i < 0 ? unclassified : out[i];
-    target.stock_value += r.stock_value;
-    target.items += r.items;
-  }
-  return unclassified.items ? [...out, unclassified] : out;
-}
-
-function shiftMonths(period, n) {
-  const [y, m] = period.split("-").map(Number);
-  const d = new Date(Date.UTC(y, m - 1 + n, 1));
-  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}`;
-}
+/** Thresholds for the attention list (shares of the relevant total). */
+const LOST_CUSTOMER_SALES_SHARE = 0.05; // lost customers' prior-year sales above this share of prior-year sales
+const STALE_ORDER_SHARE = 0.25; // stale part of the open order book
+const AR_OVERDUE_SHARE = 0.05; // receivables overdue 31+ days
+const SLOW_INVENTORY_SHARE = 0.3; // inventory value turning under SLOW_MOVER_MAX_TURNS a year
 
 /** Plain-language call-outs, ordered by severity. Every number comes from metrics.js. */
-function buildAttention({
-  k,
-  win,
-  regionsTbl,
-  products,
-  opexAccounts,
-  openTotal,
-  openStale,
-  arOpen,
-  arOverdue31,
-  invTotal,
-  invSlow,
-  region,
-  concentration,
-}) {
+function buildAttention({ k, win, regionsTbl, products, opexAccounts, open, ar, inv, region, cust }) {
   const out = [];
-  if (concentration.lostCount > 0 && concentration.lostPySales > 0.05 * k.pySales) {
+  if (cust.lostCount > 0 && cust.lostPyShare > LOST_CUSTOMER_SALES_SHARE) {
     out.push({
-      s: { level: "critical", icon: "✕", label: "Needs attention" },
-      text: `Customer concentration: the top 3 customers are ${pct(concentration.top3Share, 0, false)} of sales. ${concentration.lostCount} customers with ${money(concentration.lostPySales)} of sales in ${win.pyLabel} have bought nothing this period (${concentration.activeNow} active vs ${concentration.activePy}).`,
+      s: STATUS.critical,
+      text: `Customer concentration: the top 3 customers are ${pct(cust.top3Share, 0, false)} of sales. ${cust.lostCount} customers with ${money(cust.lostPySales)} of sales in ${win.pyLabel} have bought nothing this period (${cust.activeNow} active vs ${cust.activePy}).`,
     });
   }
   out.push({
@@ -838,27 +743,24 @@ function buildAttention({
         text: `${worst.region} is the furthest behind budget: ${pct(worst.salesVsBudget)} (${money(worst.budgetGap)}).`,
       });
     }
-    const gmDrop = [...inSel]
-      .filter((r) => r.pyGmPct !== null)
-      .sort((a, b) => a.gmPct - a.pyGmPct - (b.gmPct - b.pyGmPct))[0];
-    if (gmDrop && gmDrop.gmPct < gmDrop.pyGmPct) {
+    const gmDrop = inSel.filter((r) => r.gmChange !== null).sort((a, b) => a.gmChange - b.gmChange)[0];
+    if (gmDrop && gmDrop.gmChange < 0) {
       out.push({
-        s: { level: "warning", icon: "!", label: "Watch" },
-        text: `${gmDrop.region} gross margin fell from ${pct(gmDrop.pyGmPct, 1, false)} to ${pct(gmDrop.gmPct, 1, false)} (${pp(gmDrop.gmPct, gmDrop.pyGmPct)}).`,
+        s: STATUS.watch,
+        text: `${gmDrop.region} gross margin fell from ${pct(gmDrop.pyGmPct, 1, false)} to ${pct(gmDrop.gmPct, 1, false)} (${percentDiff(gmDrop.gmPct, gmDrop.pyGmPct)}).`,
       });
     }
   }
-  const gm = k.gmPct - k.pyGmPct;
-  if (Number.isFinite(gm)) {
+  if (Number.isFinite(k.gmChange)) {
     out.push({
-      s: gm >= 0 ? { level: "good", icon: "✓", label: "On track" } : { level: "warning", icon: "!", label: "Watch" },
-      text: `Gross margin is ${pct(k.gmPct, 1, false)}, ${pp(k.gmPct, k.pyGmPct)} vs prior year.`,
+      s: k.gmChange >= 0 ? STATUS.good : STATUS.watch,
+      text: `Gross margin is ${pct(k.gmPct, 1, false)}, ${percentDiff(k.gmPct, k.pyGmPct)} vs prior year.`,
     });
   }
   const pdrop = [...products].sort((a, b) => a.change - b.change)[0];
   if (pdrop && pdrop.change < 0) {
     out.push({
-      s: { level: "warning", icon: "!", label: "Watch" },
+      s: STATUS.watch,
       text: `${pdrop.key} has the largest product decline: ${money(pdrop.change)} (${pct(pdrop.changePct)}) vs prior year.`,
     });
   }
@@ -866,25 +768,19 @@ function buildAttention({
     s: status(k.opexVsBudget, { higherIsBetter: false }),
     text: `Operating expenses are ${pct(k.opexVsBudget)} vs budget${opexAccounts[0]?.variance > 0 && region === ALL ? `. The largest overspend is ${opexAccounts[0].account} at ${money(opexAccounts[0].variance)}` : ""}.`,
   });
-  if (openTotal > 0 && openStale / openTotal > 0.25) {
+  if (open.total > 0 && open.staleShare > STALE_ORDER_SHARE) {
     out.push({
-      s: { level: "critical", icon: "✕", label: "Needs attention" },
-      text: `${money(openStale)} of the ${money(openTotal)} open order book (${pct(openStale / openTotal, 0, false)}) is 6+ months old. Check whether these orders are still deliverable or should be cancelled.`,
+      s: STATUS.critical,
+      text: `${money(open.stale)} of the ${money(open.total)} open order book (${pct(open.staleShare, 0, false)}) is ${STALE_ORDER_MONTHS}+ months old. Check whether these orders are still deliverable or should be cancelled.`,
     });
   }
   out.push({
-    s:
-      arOverdue31 / arOpen > 0.05
-        ? { level: "warning", icon: "!", label: "Watch" }
-        : { level: "good", icon: "✓", label: "On track" },
-    text: `Receivables: ${money(arOverdue31)} (${pct(arOverdue31 / arOpen, 0, false)} of ${money(arOpen)} open) is overdue 31+ days. Undated snapshot.`,
+    s: ar.overdue31Share > AR_OVERDUE_SHARE ? STATUS.watch : STATUS.good,
+    text: `Receivables: ${money(ar.overdue31)} (${pct(ar.overdue31Share, 0, false)} of ${money(ar.open)} open) is overdue 31+ days. Undated snapshot.`,
   });
   out.push({
-    s:
-      invSlow / invTotal > 0.3
-        ? { level: "warning", icon: "!", label: "Watch" }
-        : { level: "good", icon: "✓", label: "On track" },
-    text: `Inventory: ${money(invSlow)} (${pct(invSlow / invTotal, 0, false)} of ${money(invTotal)}) turns under 3 times a year. Undated snapshot.`,
+    s: inv.slowShare > SLOW_INVENTORY_SHARE ? STATUS.watch : STATUS.good,
+    text: `Inventory: ${money(inv.slow)} (${pct(inv.slowShare, 0, false)} of ${money(inv.total)}) turns under ${SLOW_MOVER_MAX_TURNS} times a year. Undated snapshot.`,
   });
   const order = { critical: 0, warning: 1, good: 2, none: 3 };
   return out.sort((a, b) => order[a.s.level] - order[b.s.level]);

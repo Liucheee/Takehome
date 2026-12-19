@@ -23,6 +23,18 @@ NA_TOKEN = r"\N"  # literal used for missing values in the CSVs
 MONEY_DECIMALS = 2  # amounts are rounded to this many places in the JSON output
 SCHEMA_VERSION = "1.0"
 
+# Largest difference (one cent) allowed when two amounts in the source should be equal,
+# e.g. Sales = Cost + Margin on a line, or AR open balance = sum of its ageing buckets.
+AMOUNT_TOLERANCE = 0.01
+# Largest difference allowed when a join must leave a measure total unchanged
+# (float noise only: a join that drops or repeats a row moves the total by far more).
+JOIN_TOTAL_TOLERANCE = 1e-6
+
+# Inventory items turning fewer times a year than this are "slow movers".
+SLOW_MOVER_MAX_TURNS = 3
+# How many of the largest slow movers (by stock value) are published.
+SLOW_MOVERS_PUBLISHED = 15
+
 
 @dataclass(frozen=True)
 class TableSpec:
@@ -178,7 +190,10 @@ TABLES = {
 
 # Tables in DATA_FILES.md deliberately not used, with the reason (kept for the audit trail).
 UNUSED_TABLES = {
-    "CustomerAddressMaster": "Address detail not needed for CFO view; Country is Australia/New Zealand while cities and zip codes are US, so it is not reliable for geography; sales are analysed by fact Region instead.",
+    "CustomerAddressMaster": (
+        "Address detail not needed for CFO view; Country is Australia/New Zealand while cities and zip codes "
+        "are US, so it is not reliable for geography; sales are analysed by fact Region instead."
+    ),
     "LanguageList": "UI translation helper from the legacy app, not business data.",
     "Translations": "UI translation helper from the legacy app, not business data.",
 }
