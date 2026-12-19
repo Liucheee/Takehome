@@ -8,7 +8,7 @@ List each AI tool or service you used, including coding assistants and autocompl
 
 | Tool or service | Model and version as displayed | What you used it for | History file or availability |
 |---|---|---|---|
-| | | | |
+|Claude Code |Opus 5.5 | Building out the ETL pipeline and React front end after intial explorations by hand | Attached below |
 
 ## Chat histories and session exports
 
@@ -27,3 +27,5 @@ List any unavailable history, model details or redacted sections and briefly exp
 ## Brief usage summary
 
 In a few sentences, describe what AI contributed and what you completed yourself. You are responsible for the submitted work and should be able to discuss it without AI assistance.
+
+I did a manual deep dive into the data to explore the shape first before prompting Claude to build out the ETL pipeline and React Dashboard. Claude was also used to help refine the dashbaord after reviewing the inital draft. 

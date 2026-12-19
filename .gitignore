@@ -24,3 +24,6 @@ Thumbs.db
 
 # exploration output from ETL.ipynb (regenerable)
 CombinedAccountMaster.csv
+
+# assignment brief (not part of the submission)
+IMC_BI_Analyst_Assignment.pdf
