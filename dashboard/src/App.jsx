@@ -82,11 +82,17 @@ function Dashboard({ manifest, dqReport, data, checks }) {
   const splitRegions = useMemo(() => regionsOf(region, regions), [region, regions]);
   const colors = useMemo(() => regionColors(t, regions), [t, regions]);
 
+  // Click = show only that region. Ctrl/⌘-click = add or remove it, to compare a few regions.
+  // From "All", a Ctrl-click starts a new selection with just that region.
+  const onlyRegion = (r) => setPicked([r]);
   const toggleRegion = (r) =>
-    setPicked((p) =>
-      p.includes(r) ? (p.length > 1 ? p.filter((x) => x !== r) : p) : regions.filter((x) => x === r || p.includes(x)),
-    );
-  const onlyRegion = (r) => setPicked((p) => (p.length === 1 && p[0] === r ? regions : [r]));
+    setPicked((p) => {
+      if (p.length === regions.length) return [r];
+      if (p.includes(r)) return p.length > 1 ? p.filter((x) => x !== r) : p; // never leave nothing selected
+      return regions.filter((x) => x === r || p.includes(x));
+    });
+  const pickRegion = (e, r) => (e.ctrlKey || e.metaKey ? toggleRegion(r) : onlyRegion(r));
+  const isPicked = (r) => region !== ALL && picked.includes(r); // chips show ticks only for a subset
 
   const win = useMemo(() => comparisonWindow(calendar, period, mode), [calendar, period, mode]);
   const viewChecks = useMemo(() => reconcileView(data, win, region), [data, win, region]);
@@ -198,13 +204,12 @@ function Dashboard({ manifest, dqReport, data, checks }) {
           <button
             key={r}
             className="region-chip"
-            aria-pressed={picked.includes(r)}
-            onClick={() => toggleRegion(r)}
-            onDoubleClick={() => onlyRegion(r)}
-            title="Click to include or exclude. Double-click to show only this region."
+            aria-pressed={isPicked(r)}
+            onClick={(e) => pickRegion(e, r)}
+            title="Click to show only this region. Ctrl-click (⌘-click on Mac) to add or remove it."
           >
             <span className="tick" aria-hidden="true">
-              {picked.includes(r) ? "✓" : ""}
+              {isPicked(r) ? "✓" : ""}
             </span>
             {split && <span className="sw" style={{ background: colors[r].color }} />}
             {r}
@@ -319,14 +324,8 @@ function Dashboard({ manifest, dqReport, data, checks }) {
                 {regionsTbl.map((r) => (
                   <tr
                     key={r.region}
-                    className={
-                      region !== ALL && picked.includes(r.region)
-                        ? "row-on"
-                        : picked.includes(r.region)
-                          ? ""
-                          : "row-off"
-                    }
-                    onClick={() => onlyRegion(r.region)}
+                    className={isPicked(r.region) ? "row-on" : picked.includes(r.region) ? "" : "row-off"}
+                    onClick={(e) => pickRegion(e, r.region)}
                     style={{ cursor: "pointer" }}
                   >
                     <td>
@@ -358,8 +357,9 @@ function Dashboard({ manifest, dqReport, data, checks }) {
             </table>
           </div>
           <p className="legend-note">
-            Click a region to show only that region (click again for all). Faded rows are outside the region filter.
-            Status: ✓ On track (at or above budget) · ! Watch (up to 5% below) · ✕ Needs attention (more than 5% below).
+            Click a region to show only that region; Ctrl-click to add or remove regions; use All in the filter bar to
+            reset. Faded rows are outside the region filter. Status: ✓ On track (at or above budget) · ! Watch (up to 5%
+            below) · ✕ Needs attention (more than 5% below).
           </p>
         </Card>
 
