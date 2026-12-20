@@ -672,3 +672,8 @@ select {
   flex-wrap: wrap;
   justify-content: flex-end;
 }
+
+.tile-value-text {
+  font-size: 20px;
+  line-height: 1.2;
+}

@@ -105,6 +105,7 @@ The dashboard loads 15 small pre-aggregated files instead of the 12 MB fact tabl
   - customer rows show their region.
 
   Each region keeps the same colour everywhere, whatever is selected.
+- **Largest product group change, month on month.** The fifth headline tile names the product group whose sales changed most (up or down) between the selected reporting month and the month before, with the runner-up. It follows the region filter, and always compares single months whatever the Year to date / Month toggle says. It warns when the selected month is a copied month.
 - **Monthly sales by channel and product group.** The *Channel* and *Product group* filters on the monthly sales chart show the trend for one channel, one product group, or both together. Budget exists only by region and month, so a filtered trend is compared with the same month a year earlier instead, and the chart says so. Both filters together use the customer-level detail file, so that combination is available once it has loaded.
 - **Shareable views.** The filter state is kept in the URL, e.g. `?regions=Asia,Europe&split=1&channel=Bottle%20Shops&group=Alcoholic%20Beverages`.
 - **Region checks in the browser.** Each time the filters change, the dashboard checks that the regional pieces add up to the totals shown.
@@ -112,7 +113,7 @@ The dashboard loads 15 small pre-aggregated files instead of the 12 MB fact tabl
 - **Gross margin** is Sales Amount minus Sales Cost Amount. **Margin after opex** is gross margin minus operating expenses from `Expenses.csv`.
 - **Amounts** are in the common sample currency, with no currency symbol.
 - **Receivables and inventory** have no snapshot date. They are shown as undated, company-wide positions and the filters do not affect them.
-- **Open order book** is the *Open Order Amount* on open orders, grouped by the order line's `YYYYMM`. The tile shows the reported total and how much of it is flagged. The chart stacks each month by credibility layer (or by region in split mode). Each line counts once, in the first layer that applies (`etl/open_orders.py`):
+- **Open order book** is the *Open Order Amount* on open orders, grouped by the order line's `YYYYMM`. The open order panel shows the reported total and how much of it is flagged. The chart stacks each month by credibility layer (or by region in split mode). Each line counts once, in the first layer that applies (`etl/open_orders.py`):
 
   | Layer | Rule | All regions |
   |---|---|---|

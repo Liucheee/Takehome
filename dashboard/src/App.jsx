@@ -22,6 +22,7 @@ import {
   openOrderSummary,
   openOrdersTop,
   primaryRegion,
+  productMonthOnMonth,
   productDrivers,
   receivablesSummary,
   reconcileView,
@@ -197,6 +198,12 @@ function Dashboard({ manifest, dqReport, data, checks }) {
   const inv = inventorySummary(data.inventory_by_class);
   const open = openOrderSummary(data, region);
   const copies = copiedMonths(data, win.cur);
+  const mom = productMonthOnMonth(data, period, region);
+  const monthName = (p) => {
+    const c = calendar.find((x) => x.period === p);
+    return c ? `${c.month_label} ${c.fiscal_year}` : p;
+  };
+  const periodCopy = copiedMonths(data, [period])[0];
   const layerKeys = OPEN_LAYERS.map((l) => l.key);
   const layerColors = openLayerColors(t, layerKeys);
   const layerLabels = Object.fromEntries(OPEN_LAYERS.map((l) => [l.key, l.label]));
@@ -341,16 +348,35 @@ function Dashboard({ manifest, dqReport, data, checks }) {
           <span className="muted">{pct(k.contributionPct, 1, false)} of sales</span>
           <Delta value={k.contributionChange} text={money(k.contributionChange)} suffix="vs prior year" />
         </StatTile>
-        <StatTile label="Open order book, reported" value={money(open.total)}>
-          <span className="muted">{label}, all order months</span>
-          <Delta
-            value={-open.flagged}
-            text={`${pct(open.flaggedShare, 0, false)} flagged`}
-            suffix="duplicate, oversized or customer not buying"
-          />
-          <span className="muted">
-            {money(open.unflagged)} unflagged, of which {money(open.recent)} is recent
-          </span>
+        <StatTile
+          label="Largest product group change, month on month"
+          value={mom.top ? mom.top.key : "Not available"}
+          textValue
+        >
+          {mom.top ? (
+            <>
+              <Delta
+                value={mom.top.change}
+                text={`${money(mom.top.change)} (${pct(mom.top.changePct)})`}
+                suffix={`${monthName(mom.period)} vs ${monthName(mom.previous)}`}
+              />
+              <span className="muted">
+                {money(mom.top.sales)} vs {money(mom.top.prevSales)} · {label}
+              </span>
+              {mom.rows[1] && (
+                <span className="muted">
+                  Next: {mom.rows[1].key} ({money(mom.rows[1].change)})
+                </span>
+              )}
+              {periodCopy && (
+                <span className="muted">
+                  ⚠ {monthName(period)} repeats {periodCopy.match_period}
+                </span>
+              )}
+            </>
+          ) : (
+            <span className="muted">No month before {monthName(period)} in the data</span>
+          )}
         </StatTile>
       </section>
 
