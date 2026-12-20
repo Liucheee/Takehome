@@ -562,7 +562,7 @@ function Dashboard({ manifest, dqReport, data, checks }) {
                         </div>
                       </td>
                       <td className="num">
-                        <Delta value={c.changePct} text={pct(c.changePct)} />
+                        <Delta value={c.change} text={`${c.change > 0 ? "+" : ""}${money(c.change)}`} />
                       </td>
                       <td className="num">{pct(c.gmPct, 1, false)}</td>
                       <td className="num">
