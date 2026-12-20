@@ -18,6 +18,8 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 DATA_DIR = Path(os.environ.get("IMC_DATA_DIR", REPO_ROOT / "data"))
 PUBLISH_DIR = Path(os.environ.get("IMC_PUBLISH_DIR", REPO_ROOT / "dashboard" / "public" / "data"))
 AUDIT_DIR = Path(os.environ.get("IMC_AUDIT_DIR", REPO_ROOT / "output" / "audit"))
+# Star-schema warehouse (SQLite + CSV); see etl/warehouse.py.
+WAREHOUSE_DIR = Path(os.environ.get("IMC_WAREHOUSE_DIR", REPO_ROOT / "output" / "warehouse"))
 
 NA_TOKEN = r"\N"  # literal used for missing values in the CSVs
 MONEY_DECIMALS = 2  # amounts are rounded to this many places in the JSON output
@@ -30,19 +32,15 @@ AMOUNT_TOLERANCE = 0.01
 # (float noise only: a join that drops or repeats a row moves the total by far more).
 JOIN_TOTAL_TOLERANCE = 1e-6
 
-# Inventory items turning fewer times a year than this are "slow movers".
+# Inventory items turning fewer times than this (throughput / stock) are "slow movers".
 SLOW_MOVER_MAX_TURNS = 3
-# How many of the largest slow movers (by stock value) are published.
+# How many slow movers are published, ranked by stock value beyond 12 months of cover.
 SLOW_MOVERS_PUBLISHED = 15
 
 # Open order lines this many months or more older than the latest actuals month are "stale".
 OPEN_ORDER_STALE_MONTHS = 6
 # How many of the largest open orders are published per region for review.
 OPEN_ORDERS_PUBLISHED_PER_REGION = 10
-
-# A month whose invoice lines are at least this share identical (customer, item, quantity,
-# amount) to one earlier month is reported as a copy of that month.
-COPIED_MONTH_SHARE = 0.9
 
 
 @dataclass(frozen=True)

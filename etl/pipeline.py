@@ -1,8 +1,9 @@
-"""Orchestrates Extract -> Validate -> Transform -> Load.
+"""Orchestrates Extract -> Validate -> Transform -> Warehouse -> Load.
 
 Each stage ends with a DQ gate.  If any blocking check fails the run stops,
 the audit report is still written to ``output/audit/`` for investigation,
-the process exits non-zero, and the dashboard's data folder is not modified.
+the process exits non-zero, and neither the warehouse nor the dashboard's data
+folder is modified.
 """
 
 from __future__ import annotations
@@ -23,6 +24,7 @@ from .extract import extract
 from .load import load
 from .transform import transform
 from .validate import validate
+from .warehouse import build_warehouse
 
 log = logging.getLogger("etl")
 
@@ -42,7 +44,10 @@ def _write_audit(audit_dir: Path, report: DQReport, run_info: dict, extract_mani
 
 
 def run(
-    data_dir: Path = config.DATA_DIR, publish_dir: Path = config.PUBLISH_DIR, audit_dir: Path = config.AUDIT_DIR
+    data_dir: Path = config.DATA_DIR,
+    publish_dir: Path = config.PUBLISH_DIR,
+    audit_dir: Path = config.AUDIT_DIR,
+    warehouse_dir: Path = config.WAREHOUSE_DIR,
 ) -> dict:
     report = DQReport()
     run_info = {
@@ -54,16 +59,19 @@ def run(
     extract_manifest = dedupe_log = None
     t0 = time.time()
     try:
-        log.info("STEP 1/4 EXTRACT   from %s", data_dir)
+        log.info("STEP 1/5 EXTRACT   from %s", data_dir)
         raw, extract_manifest = extract(data_dir, report)
 
-        log.info("STEP 2/4 VALIDATE")
+        log.info("STEP 2/5 VALIDATE")
         tables, dedupe_log = validate(raw, report)
 
-        log.info("STEP 3/4 TRANSFORM")
+        log.info("STEP 3/5 TRANSFORM")
         outputs = transform(tables, report)
 
-        log.info("STEP 4/4 LOAD      to %s", publish_dir)
+        log.info("STEP 4/5 WAREHOUSE to %s", warehouse_dir)
+        build_warehouse(tables, outputs, extract_manifest["control_totals"], report, warehouse_dir)
+
+        log.info("STEP 5/5 LOAD      to %s", publish_dir)
         manifest = load(outputs, extract_manifest, report, publish_dir, run_info)
     except DataQualityError:
         run_info["status"] = "FAILED"
@@ -88,6 +96,7 @@ def main(argv=None) -> int:
     p.add_argument("--data-dir", type=Path, default=config.DATA_DIR)
     p.add_argument("--publish-dir", type=Path, default=config.PUBLISH_DIR)
     p.add_argument("--audit-dir", type=Path, default=config.AUDIT_DIR)
+    p.add_argument("--warehouse-dir", type=Path, default=config.WAREHOUSE_DIR)
     p.add_argument("-v", "--verbose", action="store_true", help="log every PASS check, not only warnings/failures")
     a = p.parse_args(argv)
 
@@ -99,7 +108,7 @@ def main(argv=None) -> int:
     log.addHandler(handler)
     log.setLevel(logging.INFO)
     try:
-        run(a.data_dir, a.publish_dir, a.audit_dir)
+        run(a.data_dir, a.publish_dir, a.audit_dir, a.warehouse_dir)
     except DataQualityError as e:
         log.error("PIPELINE FAILED: %s", e)
         log.error("Audit report written to %s. Dashboard data NOT updated.", a.audit_dir)

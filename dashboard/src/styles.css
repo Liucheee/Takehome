@@ -329,6 +329,18 @@ select {
 .tbl tbody tr:hover {
   background: var(--wash);
 }
+/* Total row: reads as a figure, not a header, and stays at the bottom. */
+.tbl tfoot th {
+  position: static;
+  color: var(--ink);
+  font-size: inherit;
+  font-weight: 700;
+  border-top: 2px solid var(--axis);
+  border-bottom: none;
+}
+.tbl tfoot th.num {
+  text-align: right;
+}
 .row-on {
   background: var(--wash);
 }

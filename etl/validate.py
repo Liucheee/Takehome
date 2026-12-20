@@ -20,9 +20,6 @@ Checks (blocking unless marked warning):
       per customer in CustomerMap (so AR is never double counted)
   V10 AR summary and AR ageing tables agree with each other
   V11 HistoryFlag agrees with the months that hold actuals (warning)
-  V12 open order lines that look unreliable: exact duplicate copies and lines
-      larger than the item has ever invoiced (warnings; see etl/open_orders.py)
-  V13 no month repeats an earlier month's invoice lines (warning; see etl/month_copies.py)
 
 ``validate`` runs them in this order; each group of checks has its own function.
 """
@@ -35,9 +32,7 @@ from typing import Dict, List, Set, Tuple
 import pandas as pd
 
 from .config import AMOUNT_TOLERANCE, TABLES, TableSpec
-from .dq import DQReport, exact_sum
-from .month_copies import compare_months
-from .open_orders import classify_open_lines, latest_actuals_period
+from .dq import DQReport
 
 STAGE = "validate"
 MONTH_RE = re.compile(r"^\d{4}-\d{2}-01$")
@@ -547,55 +542,6 @@ def _check_history_flag(tables: Dict[str, pd.DataFrame], report: DQReport) -> No
 # --------------------------------------------------------------------------
 
 
-def _check_open_orders(fact: pd.DataFrame, report: DQReport) -> None:
-    """V12: flag open lines that inflate the order book.  Warnings: the source is reported as delivered."""
-    o = classify_open_lines(fact)
-    total = exact_sum(o["Open Order Amount"].tolist())
-    for flag, check_id, desc in [
-        (
-            "is_duplicate",
-            "V12.open_duplicate",
-            "no open line is an exact copy of another (same order, item, month, amount)",
-        ),
-        (
-            "is_oversized",
-            "V12.open_oversized",
-            "no open line is larger than the largest line its item has ever invoiced",
-        ),
-    ]:
-        hit = o[o[flag]]
-        amount = exact_sum(hit["Open Order Amount"].tolist())
-        report.check(
-            STAGE,
-            check_id,
-            desc,
-            hit.empty,
-            severity="warning",
-            rows=len(hit),
-            amount=round(amount, 2),
-            share_of_open_book=round(amount / total, 4) if total else 0.0,
-            latest_actuals_period=latest_actuals_period(fact),
-        )
-
-
-def _check_copied_months(fact: pd.DataFrame, report: DQReport) -> None:
-    """V13: months whose invoice lines repeat an earlier month line for line.  Warning only."""
-    months = compare_months(fact)
-    copies = months[months["is_copy"]]
-    report.check(
-        STAGE,
-        "V13.copied_month",
-        "no month repeats an earlier month's invoice lines (same customer, item, quantity and amount)",
-        copies.empty,
-        severity="warning",
-        months=[
-            f"{r.period} repeats {r.match_period} ({r.identical_share:.0%} of {r.lines} lines)"
-            for r in copies.itertuples()
-        ],
-        sales_in_copied_months=round(float(copies["sales"].sum()), 2),
-    )
-
-
 def validate(raw: Dict[str, pd.DataFrame], report: DQReport) -> Tuple[Dict[str, pd.DataFrame], pd.DataFrame]:
     """Type, de-duplicate and check every table.  Returns the typed tables and the de-duplication log."""
     tables: Dict[str, pd.DataFrame] = {}
@@ -627,8 +573,6 @@ def validate(raw: Dict[str, pd.DataFrame], report: DQReport) -> Tuple[Dict[str, 
     _check_references(tables, report)
     _check_receivables(tables["ARSummary"], tables["ARSummary-1"], report)
     _check_history_flag(tables, report)
-    _check_open_orders(tables["FactTable"], report)
-    _check_copied_months(tables["FactTable"], report)
 
     report.gate(STAGE)
     log_df = pd.concat(dedupe_log, ignore_index=True) if dedupe_log else pd.DataFrame()

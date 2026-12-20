@@ -1,12 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { readFileSync, existsSync } from "node:fs";
+import { readFileSync, readdirSync, existsSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { preciseSum, toRecords, verifyDataset } from "./integrity.js";
 import {
   comparisonWindow,
   compareBy,
   compareBySplit,
-  copiedMonths,
   customerSummary,
   expenseAccounts,
   inventorySummary,
@@ -17,7 +16,7 @@ import {
   openOrderSummary,
   openOrdersTop,
   productDrivers,
-  OPEN_LAYERS,
+  OPEN_STATUSES,
   receivablesSummary,
   reconcileView,
   salesRepBreakdown,
@@ -89,6 +88,26 @@ const haveData = existsSync(new URL("manifest.json", DIR));
 
 describe.skipIf(!haveData)("published pipeline output", () => {
   const manifest = JSON.parse(readFileSync(new URL("manifest.json", DIR), "utf8"));
+
+  it("every dataset the dashboard code reads (data.<name>) is published", () => {
+    // Catches a dataset renamed in the pipeline but not in the components, which would
+    // otherwise only show up in the browser as a blocked dashboard.
+    const src = new URL("../", import.meta.url);
+    const files = [
+      "App.jsx",
+      "data/metrics.js",
+      ...readdirSync(new URL("components/", src)).map((f) => `components/${f}`),
+    ];
+    const used = new Set();
+    for (const f of files) {
+      for (const m of readFileSync(new URL(f, src), "utf8").matchAll(/\bdata\.([a-z][a-z0-9_]*)\b/g)) {
+        if (m[1].includes("_") || m[1] === "calendar" || m[1] === "customers" || m[1] === "items") used.add(m[1]);
+      }
+    }
+    const published = new Set(manifest.datasets.map((d) => d.dataset ?? d.file.replace(/\.json$/, "")));
+    expect([...used].filter((name) => !published.has(name))).toEqual([]);
+    expect(used.size).toBeGreaterThanOrEqual(15); // guards against the scan silently matching nothing
+  });
   const data = {};
   for (const d of manifest.datasets) {
     const buf = readFileSync(new URL(d.file, DIR));
@@ -146,12 +165,12 @@ describe.skipIf(!haveData)("published pipeline output", () => {
     }
   });
 
-  it("open-order stacks (by region and by layer) add up to each month's total", () => {
+  it("open-order stacks (by region and by status) add up to each month's total", () => {
     for (const r of openOrderBook(data, ALL)) {
       const parts = allRegions.reduce((s, reg) => s + (r[reg] ?? 0), 0);
       expect(Math.abs(parts - r.amount), r.period).toBeLessThan(0.01);
-      const layers = OPEN_LAYERS.reduce((s, l) => s + (r[l.key] ?? 0), 0);
-      expect(Math.abs(layers - r.amount), r.period).toBeLessThan(0.01);
+      const statuses = OPEN_STATUSES.reduce((s, st) => s + (r[st.key] ?? 0), 0);
+      expect(Math.abs(statuses - r.amount), r.period).toBeLessThan(0.01);
     }
   });
 
@@ -222,24 +241,54 @@ describe.skipIf(!haveData)("published pipeline output", () => {
     expect(ar.open).toBeCloseTo(sum(data.ar_accounts.map((r) => r.open)), 6);
     expect(ar.overdue31).toBeCloseTo(sum(data.ar_accounts.map((r) => r.d31_60 + r.d60_plus)), 6);
     expect(ar.mostOverdue).toHaveLength(5);
+    // The table's columns (0–30, 31–60, 60+) must add across to the open balance, in total and per customer.
+    expect(ar.current + ar.d1_30 + ar.d31_60 + ar.d60_plus).toBeCloseTo(ar.open, 2);
+    for (const r of ar.mostOverdue) expect(r.current + r.d1_30 + r.d31_60 + r.d60_plus).toBeCloseTo(r.open, 2);
+    // Credit note figures: credits are negative and never exceed the gross overdue amount they offset.
+    expect(ar.credits31).toBeLessThanOrEqual(0);
+    expect(ar.creditAccounts).toBeLessThanOrEqual(ar.accounts);
+    expect(ar.overdue31 - ar.credits31).toBeCloseTo(
+      sum(data.ar_accounts.flatMap((r) => [r.d31_60, r.d60_plus]).filter((v) => v > 0)),
+      2,
+    );
   });
 
   it("inventorySummary: bands keep the total; slow = under 3 turns", () => {
-    const rows = data.inventory_by_class;
+    const rows = data.inventory_by_band;
     const inv = inventorySummary(rows);
     expect(inv.total).toBeCloseTo(sum(rows.map((r) => r.stock_value)), 6);
+    expect(Math.abs(inv.total - manifest.input_control_totals.inventory_stock_value)).toBeLessThan(1);
     expect(sum(inv.bands.map((b) => b.stock_value))).toBeCloseTo(inv.total, 6);
     expect(sum(inv.bands.map((b) => b.items))).toBe(sum(rows.map((r) => r.items)));
-    const slow = sum(rows.filter((r) => r.turns_floor !== null && r.turns_floor < 3).map((r) => r.stock_value));
-    expect(inv.slow).toBeCloseTo(slow, 6);
+    const slowBands = ["Under 1", "1–2", "2–3"];
+    expect(inv.slow).toBeCloseTo(sum(rows.filter((r) => slowBands.includes(r.band)).map((r) => r.stock_value)), 6);
+    expect(inv.slow).toBeCloseTo(sum(rows.map((r) => r.slow_value)), 6);
+    // Slow movers are ranked by value beyond 12 months, come from the slow bands, and never exceed their stock value.
+    const movers = data.inventory_slow_movers;
+    for (let i = 1; i < movers.length; i++)
+      expect(movers[i - 1].value_beyond_12m).toBeGreaterThanOrEqual(movers[i].value_beyond_12m);
+    for (const m of movers) {
+      expect(slowBands).toContain(m.band);
+      expect(m.value_beyond_12m).toBeLessThanOrEqual(m.stock_value + 0.01);
+    }
   });
 
-  it("openOrderSummary: layers add up to the reported total, which equals the input total", () => {
+  it("openOrderSummary: statuses add up to the reported total, which equals the input total", () => {
     const open = openOrderSummary(data, ALL);
     expect(Math.abs(open.total - manifest.input_control_totals.open_order_amount)).toBeLessThan(1);
-    expect(open.total).toBeCloseTo(sum(open.layers.map((l) => l.amount)), 6);
-    expect(open.flagged + open.unflagged).toBeCloseTo(open.total, 6);
-    expect(open.flagged).toBeCloseTo(open.duplicateOrOversized + open.lapsed, 6);
+    // The chart, the status table and the attention item all use these four exclusive parts.
+    expect(sum(open.statuses.map((st) => st.amount))).toBeCloseTo(open.total, 6);
+    expect(open.old + open.recentActive + open.statuses.find((st) => st.key === "recent_lapsed").amount).toBeCloseTo(
+      open.total,
+      6,
+    );
+    expect(open.lapsedCustomers).toBeCloseTo(
+      sum(data.open_orders_layers.map((r) => r.old_lapsed_amount + r.recent_lapsed_amount)),
+      6,
+    );
+    // Largest orders get a plain-language status, never the internal flag names.
+    for (const r of openOrdersTop(data, ALL))
+      expect(r.status).toMatch(/^(Recent|\d\+ months old), (active customer|customer not buying)$/);
     for (const region of allRegions) {
       const book = openOrderBook(data, region);
       expect(openOrderSummary(data, region).total).toBeCloseTo(sum(book.map((r) => r.amount)), 6);
@@ -271,13 +320,6 @@ describe.skipIf(!haveData)("published pipeline output", () => {
     const karl = salesRepBreakdown(data, win, ALL).find((r) => r.rep === "Karl Anderson");
     expect(karl.sales).toBe(0);
     expect(karl.customers.find((c) => c.name === "Paracel").lastSale).toBe("2011-10");
-  });
-
-  it("copiedMonths: May 2012 is flagged as a copy of November 2011; month_copies reconciles", () => {
-    const may = copiedMonths(data, ["2012-05"]);
-    expect(may.map((r) => [r.period, r.match_period])).toEqual([["2012-05", "2011-11"]]);
-    expect(copiedMonths(data, ["2012-04"])).toEqual([]);
-    expect(sum(data.month_copies.map((r) => r.lines))).toBe(manifest.input_control_totals.sales_lines);
   });
 
   it("productDrivers: Alcoholic Beverages decline is J. S. Lee Associates buying Walrus White Zinfandel", () => {

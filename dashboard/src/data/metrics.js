@@ -8,32 +8,33 @@ import { preciseSum } from "./integrity.js";
 
 export const ALL = "All regions";
 
-/** Inventory turning fewer times a year than this is a slow mover. Must match SLOW_MOVER_MAX_TURNS in etl/config.py. */
+/** Inventory turning fewer times than this (throughput / stock) is a slow mover. Must match SLOW_MOVER_MAX_TURNS in etl/config.py. */
 export const SLOW_MOVER_MAX_TURNS = 3;
 /** Open orders dated this many months or more before the latest actuals month count as stale. Must match OPEN_ORDER_STALE_MONTHS in etl/config.py. */
 export const STALE_ORDER_MONTHS = 6;
 
 /**
- * Credibility layers of the open order book, in the order the pipeline assigns them
- * (etl/open_orders.py): each line sits in the first layer whose rule it meets.
- * The first three are "flagged"; stale and recent lines carry no specific flag.
+ * Business view of the open order book (etl/transform.py publishes one amount per status):
+ * is the order 6+ months older than the latest actuals month, and does the customer have any
+ * sales so far in the latest actuals year? Each line has exactly one status.
  */
-export const OPEN_LAYERS = [
-  { key: "duplicate", label: "Duplicate copy", flagged: true, note: "exact copy of another open line" },
+export const OPEN_STATUSES = [
   {
-    key: "oversized",
-    label: "Larger than item ever invoiced",
-    flagged: true,
-    note: "bigger than the item's largest invoiced line",
+    key: "old_lapsed",
+    label: `${STALE_ORDER_MONTHS}+ months old, customer not buying`,
+    note: `ordered ${STALE_ORDER_MONTHS}+ months ago; the customer has no sales so far this year`,
   },
   {
-    key: "lapsed",
-    label: "Customer not buying",
-    flagged: true,
-    note: "customer has no sales in the latest actuals year",
+    key: "old_active",
+    label: `${STALE_ORDER_MONTHS}+ months old, customer still buying`,
+    note: `ordered ${STALE_ORDER_MONTHS}+ months ago; the customer is still buying`,
   },
-  { key: "stale", label: `${STALE_ORDER_MONTHS}+ months old`, flagged: false, note: "no other flag, but old" },
-  { key: "recent", label: "Recent, no flag", flagged: false, note: "no flag" },
+  {
+    key: "recent_lapsed",
+    label: "Recent, customer not buying",
+    note: "ordered recently; the customer has no sales so far this year",
+  },
+  { key: "recent_active", label: "Recent, active customer", note: "ordered recently by a customer still buying" },
 ];
 
 /** Months that have actuals (HistoryFlag = 1 AND sales recorded), oldest first. */
@@ -323,7 +324,7 @@ export function expenseAccounts(data, win) {
 }
 
 /**
- * Open order amount by order month. Each row carries one field per layer (default view)
+ * Open order amount by order month. Each row carries one field per status (default view)
  * and one per region (split view); both add back to ``amount``.
  */
 export function openOrderBook(data, region) {
@@ -331,7 +332,7 @@ export function openOrderBook(data, region) {
   data.open_orders_layers.filter(inRegion(region)).forEach((r) => {
     const o = byPeriod.get(r.period) || { period: r.period, amount: 0 };
     o.amount += r.amount;
-    o[r.layer] = (o[r.layer] || 0) + r.amount;
+    for (const st of OPEN_STATUSES) o[st.key] = (o[st.key] || 0) + r[`${st.key}_amount`];
     o[r.region] = (o[r.region] || 0) + r.amount;
     byPeriod.set(r.period, o);
   });
@@ -343,7 +344,15 @@ export function openOrdersTop(data, region, n = 10) {
   return data.open_orders_top
     .filter(inRegion(region))
     .sort((a, b) => b.amount - a.amount)
-    .slice(0, n);
+    .slice(0, n)
+    .map((r) => {
+      const flags = (r.flags || "").split(", ");
+      const parts = [
+        flags.includes("stale") ? `${STALE_ORDER_MONTHS}+ months old` : "Recent",
+        flags.includes("lapsed") ? "customer not buying" : "active customer",
+      ];
+      return { ...r, status: parts.join(", ") };
+    });
 }
 
 /* ------------------------------------------------------------------ region split */
@@ -439,85 +448,48 @@ export function receivablesSummary(arAccounts) {
     d60_plus: sum("d60_plus"),
     overdue31: overdue31Total,
     overdue31Share: ratio(overdue31Total, open),
+    /** Accounts with a credit (negative amount) in any ageing bucket, and the credits netted out of overdue 31+. */
+    creditAccounts: arAccounts.filter((r) => Math.min(r.current, r.d1_30, r.d31_60, r.d60_plus) < 0).length,
+    accounts: arAccounts.length,
+    credits31: preciseSum(arAccounts.flatMap((r) => [r.d31_60, r.d60_plus]).filter((v) => v < 0)),
     mostOverdue: [...arAccounts].sort((a, b) => overdue31(b) - overdue31(a)).slice(0, 5),
   };
 }
 
-/** Bands used to group the many narrow stock-turn classes into a few readable ones. */
-const TURN_BANDS = [
-  ["Under 3", 0, 3],
-  ["3–6", 3, 6],
-  ["6–12", 6, 12],
-  ["12–24", 12, 24],
-  ["24–48", 24, 48],
-  ["48+", 48, Infinity],
-];
-
-/** Inventory value, slow-mover value, and value by readable stock-turn band (totals unchanged). */
-export function inventorySummary(inventoryByClass) {
-  const total = preciseSum(inventoryByClass.map((r) => r.stock_value));
-  const slow = preciseSum(
-    inventoryByClass
-      .filter((r) => r.turns_floor !== null && r.turns_floor < SLOW_MOVER_MAX_TURNS)
-      .map((r) => r.stock_value),
-  );
-  const bands = TURN_BANDS.map(([band]) => ({ band, stock_value: 0, items: 0 }));
-  const unclassified = { band: "Unclassified", stock_value: 0, items: 0 };
-  for (const r of inventoryByClass) {
-    const i =
-      r.turns_floor === null ? -1 : TURN_BANDS.findIndex(([, lo, hi]) => r.turns_floor >= lo && r.turns_floor < hi);
-    const target = i < 0 ? unclassified : bands[i];
-    target.stock_value += r.stock_value;
-    target.items += r.items;
-  }
+/**
+ * Inventory value by stock-turn band, as published by the pipeline (etl/inventory.py).
+ * Turns = throughput / stock; slow movers turn under SLOW_MOVER_MAX_TURNS times.
+ */
+export function inventorySummary(inventoryByBand) {
+  const rows = [...inventoryByBand].sort((a, b) => a.band_order - b.band_order);
+  const total = preciseSum(rows.map((r) => r.stock_value));
+  const slow = preciseSum(rows.map((r) => r.slow_value));
   return {
     total,
     slow,
     slowShare: ratio(slow, total),
-    bands: (unclassified.items ? [...bands, unclassified] : bands).map((b) => ({
-      ...b,
-      share: ratio(b.stock_value, total),
-    })),
+    beyond12m: preciseSum(rows.map((r) => r.value_beyond_12m)),
+    // Bands with no items are left out; "No stock" items carry no value but are still counted.
+    bands: rows.filter((r) => r.items > 0).map((r) => ({ ...r, share: ratio(r.stock_value, total) })),
   };
 }
 
-/** Open order book: reported total, each layer, and the flagged vs unflagged split. */
+/** Open order book: reported total and its split by age and customer activity (OPEN_STATUSES). */
 export function openOrderSummary(data, region) {
   const rows = data.open_orders_layers.filter(inRegion(region));
-  const of = (pred) => preciseSum(rows.filter(pred).map((r) => r.amount));
-  const total = of(() => true);
-  const layers = OPEN_LAYERS.map((l) => {
-    const amount = of((r) => r.layer === l.key);
-    return { ...l, amount, share: ratio(amount, total) };
+  const total = preciseSum(rows.map((r) => r.amount));
+  const statuses = OPEN_STATUSES.map((st) => {
+    const amount = preciseSum(rows.map((r) => r[`${st.key}_amount`]));
+    return { ...st, amount, share: ratio(amount, total) };
   });
-  const flaggedKeys = new Set(OPEN_LAYERS.filter((l) => l.flagged).map((l) => l.key));
-  const flagged = of((r) => flaggedKeys.has(r.layer));
-  const amountOf = (key) => layers.find((l) => l.key === key).amount;
+  const amountOf = (key) => statuses.find((st) => st.key === key).amount;
   return {
     total,
-    layers,
-    flagged,
-    flaggedShare: ratio(flagged, total),
-    unflagged: total - flagged,
-    stale: amountOf("stale"),
-    recent: amountOf("recent"),
-    duplicateOrOversized: amountOf("duplicate") + amountOf("oversized"),
-    lapsed: amountOf("lapsed"),
+    statuses,
+    old: amountOf("old_lapsed") + amountOf("old_active"),
+    lapsedCustomers: amountOf("old_lapsed") + amountOf("recent_lapsed"),
+    recentActive: amountOf("recent_active"),
   };
-}
-
-/**
- * Months in the window whose invoice lines repeat an earlier month line for line
- * (flagged by the pipeline, check V13; see etl/month_copies.py).
- */
-export function copiedMonths(data, months) {
-  const set = new Set(months);
-  return data.month_copies.filter((r) => r.is_copy && set.has(r.period));
-}
-
-/** Copy check for every month, keyed by period (for labelling the month picker). */
-export function monthCopyIndex(data) {
-  return new Map(data.month_copies.map((r) => [r.period, r]));
 }
 
 /**
@@ -706,10 +678,10 @@ export function reconcileView(data, win, region) {
     sales,
     tolFor(nRows(data.customer_month)),
   ]);
-  // Open order book: the layer breakdown must equal the open orders in region_month (all order months).
+  // Open order book: the published breakdown must equal the open orders in region_month (all order months).
   const openLayers = data.open_orders_layers.filter(inRegion(region));
   checks.push([
-    "Open order layers = open orders by region and month",
+    "Open order book = open orders by region and month",
     preciseSum(openLayers.map((r) => r.amount)),
     preciseSum(data.region_month.filter(inRegion(region)).map((r) => r.open_orders)),
     tolFor(openLayers.length),

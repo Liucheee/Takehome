@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import sqlite3
 from pathlib import Path
 
 import pandas as pd
@@ -17,12 +18,13 @@ import pytest
 from etl import config
 from etl.config import TableSpec
 from etl.dq import DataQualityError, DQReport
+from etl.inventory import classify_inventory
 from etl.load import _publish, reconcile
-from etl.month_copies import compare_months
 from etl.open_orders import classify_open_lines
 from etl.pipeline import run
 from etl.transform import safe_join
 from etl.validate import resolve_duplicate_keys
+from etl.warehouse import SCHEMA, ddl
 
 DATA_DIR = config.REPO_ROOT / "data"
 needs_data = pytest.mark.skipif(not (DATA_DIR / "FactTable.csv").exists(), reason="source CSVs not present in data/")
@@ -109,29 +111,40 @@ def test_open_lines_get_exactly_one_layer_first_rule_wins():
     assert len(o) == 7 and o["Open Order Amount"].sum() == 1650.0
 
 
-def test_month_that_repeats_an_earlier_month_is_flagged():
-    def inv(period, cust, item, qty, amount):
-        return {
-            "row_class": "invoiced",
-            "period": period,
-            "CustKey": cust,
-            "Item-Branch Key": item,
-            "Sales Quantity": qty,
-            "Sales Amount": amount,
-        }
-
-    base = [("c1", "A", 1.0, 10.0), ("c1", "B", 2.0, 20.0), ("c2", "A", 1.0, 10.0)]
-    fact = pd.DataFrame(
-        [inv("2012-01", *b) for b in base]
-        + [inv("2012-02", "c3", "C", 5.0, 50.0)]  # unrelated month
-        + [inv("2012-03", *b) for b in base]  # full copy of January
-        + [inv("2012-04", *base[0]), inv("2012-04", "c3", "D", 1.0, 5.0)]  # half the lines repeat
+def test_inventory_bands_and_slow_movers():
+    inv = pd.DataFrame(
+        [
+            # name, throughput, cost, stock
+            ("dead", 0.0, 10.0, 5.0),  # no sales -> Under 1, all value beyond 12 months
+            ("very_slow", 1.0, 10.0, 10.0),  # 0.1 turns -> Under 1, 90% beyond 12 months
+            ("two", 20.0, 10.0, 10.0),  # exactly 2 turns -> 2-3, slow
+            ("almost_two", 21.0, 10.0, 10.0),  # 2.1 turns -> 2-3, slow
+            ("fast", 300.0, 10.0, 10.0),  # 30 turns -> 24-48
+            ("no_stock", 5.0, 10.0, 0.0),  # nothing on hand
+        ],
+        columns=["Line Desc 1", "ThroughputQty", "CostPrice", "StockOH"],
     )
-    m = compare_months(fact).set_index("period")
-    assert m.loc["2012-03", "match_period"] == "2012-01"
-    assert m.loc["2012-03", "is_copy"] and m.loc["2012-03", "identical_sales"] == 40.0
-    assert not m.loc["2012-04", "is_copy"] and m.loc["2012-04", "identical_share"] == 0.5
-    assert not m.loc["2012-01", "is_copy"] and m.loc["2012-01", "match_period"] is None
+    o = classify_inventory(inv).set_index("Line Desc 1")
+    assert o["band"].to_dict() == {
+        "dead": "Under 1",
+        "very_slow": "Under 1",
+        "two": "2–3",
+        "almost_two": "2–3",
+        "fast": "24–48",
+        "no_stock": "No stock",
+    }
+    assert o["is_slow"].to_dict() == {
+        "dead": True,
+        "very_slow": True,
+        "two": True,
+        "almost_two": True,
+        "fast": False,
+        "no_stock": False,
+    }
+    assert o.loc["dead", "value_beyond_12m"] == 50.0 and pd.isna(o.loc["dead", "months_cover"])
+    assert o.loc["very_slow", "value_beyond_12m"] == pytest.approx(90.0)
+    assert o.loc["very_slow", "months_cover"] == pytest.approx(120.0)
+    assert o.loc["fast", "value_beyond_12m"] == 0.0
 
 
 def test_reconcile_fails_when_output_total_drifts(monkeypatch):
@@ -180,19 +193,36 @@ def workspace(tmp_path):
     publish = tmp_path / "publish"
     publish.mkdir()
     (publish / "manifest.json").write_text('{"sentinel": "last known good"}')
-    return data, publish, tmp_path / "audit"
+    return data, publish, tmp_path / "audit", tmp_path / "warehouse"
 
 
 @needs_data
 def test_full_run_passes_and_reconciles(workspace):
-    data, publish, audit = workspace
-    manifest = run(data, publish, audit)
+    data, publish, audit, warehouse = workspace
+    manifest = run(data, publish, audit, warehouse)
     assert manifest["status"] == "PASSED"
     src = manifest["input_control_totals"]
     region = next(d for d in manifest["datasets"] if d["dataset"] == "region_month")
     assert abs(region["control_totals"]["sales"]["total"] - src["sales_amount"]) < 1
     assert json.loads((publish / "manifest.json").read_text())["status"] == "PASSED"
     assert (audit / "dedupe_log.csv").exists()
+
+    # Star schema: every table written with its keys enforced, and facts reconcile to the source.
+    con = sqlite3.connect(warehouse / "warehouse.sqlite")
+    try:
+        tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+        assert tables == set(SCHEMA)
+        assert con.execute("PRAGMA foreign_key_check").fetchall() == []
+        sales, lines = con.execute("SELECT SUM(sales_amount), COUNT(*) FROM fact_sales").fetchone()
+        assert abs(sales - src["sales_amount"]) < 0.01 and lines == src["sales_lines"]
+        by_region = con.execute(
+            "SELECT SUM(f.sales_amount) FROM fact_sales f JOIN dim_region r USING (region_key)"
+        ).fetchone()[0]
+        assert abs(by_region - sales) < 0.01  # joining a dimension never repeats or drops rows
+    finally:
+        con.close()
+    assert (warehouse / "schema.sql").exists()
+    assert {f.stem for f in (warehouse / "csv").glob("*.csv")} == set(SCHEMA)
 
 
 def _corrupt(path: Path, old: str, new: str):
@@ -218,7 +248,7 @@ def _corrupt(path: Path, old: str, new: str):
     ],
 )
 def test_failed_run_does_not_publish(workspace, table, old, new, failing_check):
-    data, publish, audit = workspace
+    data, publish, audit, warehouse = workspace
     if failing_check is None:  # tamper with one sales amount so Sales != Cost + Margin
         df = pd.read_csv(data / table, dtype=str, keep_default_na=False)
         i = df.index[df["Sales Amount"] != r"\N"][0]
@@ -229,10 +259,22 @@ def test_failed_run_does_not_publish(workspace, table, old, new, failing_check):
         _corrupt(data / table, old, new)
 
     with pytest.raises(DataQualityError):
-        run(data, publish, audit)
+        run(data, publish, audit, warehouse)
 
-    # dashboard data untouched, failure recorded in the audit report
+    # dashboard data untouched, no warehouse written, failure recorded in the audit report
     assert json.loads((publish / "manifest.json").read_text()) == {"sentinel": "last known good"}
+    assert not (warehouse / "warehouse.sqlite").exists()
     report = json.loads((audit / "dq_report.json").read_text(encoding="utf-8"))
     assert report["status"] == "FAILED"
     assert failing_check in [c["check_id"] for c in report["checks"] if c["status"] == "FAIL"]
+
+
+def test_warehouse_ddl_declares_keys():
+    sql = ddl("fact_expenses")
+    assert "PRIMARY KEY (date_key, region_key, account_key)" in sql
+    assert "FOREIGN KEY (account_key) REFERENCES dim_account (account_key)" in sql
+    # every fact points only at dimensions that exist in the schema
+    for name, table in SCHEMA.items():
+        for c in table.columns:
+            if c.fk:
+                assert c.fk.split(".")[0] in SCHEMA and SCHEMA[c.fk.split(".")[0]].kind == "dimension", (name, c.name)
