@@ -1,2599 +1,2926 @@
 
-> Hi Claude, Can you help me Design a Python ETL with a React Front end reading
-  in thedata from the Data Folder in the directory. The rules and context for
-  the build should be visible within IMC_BI_Analyst_Assignment.pdf. Please
-  design the ETL pipeline by seperating it into steps of Extract, Validate data
-  and then Transform and load to ensure ease of audability and understanding
-  of each part. Please also check that the keys used are unique before joining
-  as there are duplicate keys in some tables. Please also build in data quality
-  checks on both the ETL and the React front end to reconcileoutput totals to
-  the input totals and ensure that if a data quality check fails the workflow
-  fails rather than writes incorrect data into the front end. Also design the
-  react fornt end to run on smaller pre aggregated Json files to optimise
-  viewing and loading times in the browser rather than a single large table
-
-● I'll start by looking at the workspace and the assignment PDF.
-
-  Read 1 file, ran 2 shell commands (ctrl+o to expand)
-
-● There's an existing ETL.ipynb — let me see what's already been worked out,
-  then profile the data.
-
-  Ran 4 shell commands · 1 failed (ctrl+o to expand)
-
-● The notebook is early exploration (account joins). Python 3.9.5 has no pandas,
-  so I'll create a project-local virtual env for the pipeline, then profile
-  every table for key uniqueness.
-
-  Ran 2 shell commands (ctrl+o to expand)
-
-● Now a deeper profile: duplicate keys per dimension, fact-table nulls/blank
-  rows, and join coverage.
-
-  Ran 1 shell command (ctrl+o to expand)
-
-∷ Interrupted · What should Claude do instead?
-
-> Please also create it in a local repo with a readme
-
-● I'm setting up a local git repo with a README, then checking the Region-only
-  fact rows, sales by order status, and how CustKey relates to Address Number.
-  · summary
-
-  Ran 1 shell command (ctrl+o to expand)
-
-● Profiling found duplicate account and inventory keys, mixed row types in the
-  fact table, actuals running Jan 2010 to May 2012, and a Late Shipment field
-  I'm leaving out. Next I'm writing the ETL package, starting with the DQ
-  framework and table contracts. · summary
-
-● Write(etl\dq.py)
-  ⎿  Wrote 124 lines to etl\dq.py
-      1 """Data-quality framework shared by every pipeline stage.
-      2
-      3 Every check is recorded in a single DQReport so the full audit tr
-        ail can be
-      4 written to disk and shown in the dashboard.  A check with severit
-        y "error"
-      5 that does not pass is a FAIL; ``DQReport.gate(stage)`` raises
-      6 ``DataQualityError`` if any FAIL exists, which stops the pipeline
-         before
-      7 anything is published to the dashboard.
-     … +117 lines (ctrl+o to expand)
-
-● Write(etl\config.py)
-  ⎿  Wrote 104 lines to etl\config.py
-       1 """Paths and the data contract for every source table the pipeli
-         ne uses.
-       2
-       3 The contract (columns, key, numeric/date columns, expected row c
-         ount) is the
-       4 single place an auditor needs to read to see what the pipeline a
-         ssumes about
-       5 the input CSVs.  Row counts come from DATA_FILES.md.
-       6 """
-       7 from __future__ import annotations
-     … +97 lines (ctrl+o to expand)
-
-● Write(etl\extract.py)
-  ⎿  Wrote 108 lines to etl\extract.py
-       1 """STEP 1 — EXTRACT.
-       2
-       3 Read each source CSV exactly as delivered:
-       4   * every column as text (identifiers that look numeric stay ide
-         ntifiers),
-       5   * the literal ``\\N`` is the only missing-value marker (empty
-         string is kept),
-       6   * file fingerprint (SHA-256), row count and column list are re
-         corded.
-       7
-     … +101 lines (ctrl+o to expand)
-
-● Now the Validate stage: type checks, key de-duplication with an audit log,
-  referential integrity, and business-rule checks.
-
-● Write(etl\validate.py)
-  ⎿  Wrote 331 lines to etl\validate.py
-       1 """STEP 2 — VALIDATE.
-       2
-       3 Turns the raw text tables into typed, key-safe tables and proves
-          the
-       4 assumptions the Transform step relies on.  Nothing here aggregat
-         es data.
-       5
-       6 Checks (blocking unless marked warning):
-       7   V01 numeric columns parse as numbers
-       8   V02 month columns are first-of-month dates
-     … +323 lines (ctrl+o to expand)
-
-● Update(etl\validate.py)
-  ⎿  Added 1 line, removed 1 line
-       97      # Rule 2: an all-empty row whose key also has a populated 
-           row.
-       98      non_key = [c for c in df.columns if c not in key]
-       99      is_empty = df[non_key].isna().all(axis=1)
-      100 -    key_has_data = (~is_empty).groupby([df[k] for k in key]).t
-          -ransform("any")                                               
-      100 +    key_has_data = (~is_empty).groupby([df[k] for k in key], d
-          +ropna=False).transform("any")                                 
-      101      dup_key = df.duplicated(key, keep=False)
-      102      empty_shadow = dup_key & is_empty & key_has_data
-      103      if empty_shadow.any():
-
-● Write(etl\transform.py)
-  ⎿  Wrote 231 lines to etl\transform.py
-      1 """STEP 3 — TRANSFORM.
-      2
-      3 Builds the small, pre-aggregated datasets the dashboard reads.  E
-        very join goes
-      4 through ``safe_join``, which before joining proves the lookup key
-         is unique and
-      5 after joining proves that no rows were added or lost and that eve
-        ry measure
-      6 total is unchanged.  Aggregations are always done *before* attach
-        ing budget so a
-     … +225 lines (ctrl+o to expand)
-
-● Now the Load stage: serialise to compact columnar JSON, reconcile every output
-  against the extract-time input totals, then publish atomically only if
-  everything passes.
-
-● Write(etl\load.py)
-  ⎿  Wrote 159 lines to etl\load.py
-       1 """STEP 4 — LOAD.
-       2
-       3 1. Serialise each dataset to a small, columnar JSON file
-       4    ``{"dataset", "columns": [...], "rows": [[...], ...]}``.
-       5 2. Reconcile: re-read every serialised file and prove its measur
-         e totals equal
-       6    the *input* control totals captured in Extract (within the ma
-         ximum possible
-       7    rounding error).  Row counts of invoiced lines are reconciled
-          too.
-     … +152 lines (ctrl+o to expand)
-
-● Write(etl\pipeline.py)
-  ⎿  Wrote 104 lines to etl\pipeline.py
-       1 """Orchestrates Extract -> Validate -> Transform -> Load.
-       2
-       3 Each stage ends with a DQ gate.  If any blocking check fails the
-          run stops,
-       4 the audit report is still written to ``output/audit/`` for inves
-         tigation,
-       5 the process exits non-zero, and the dashboard's data folder is n
-         ot modified.
-       6 """
-       7 from __future__ import annotations
-     … +97 lines (ctrl+o to expand)
-
-● Write(etl\__main__.py)
-  ⎿  Wrote 5 lines to etl\__main__.py
-      1 import sys
-      2
-      3 from .pipeline import main
-      4
-      5 sys.exit(main())
-
-● Write(etl\__init__.py)
-  ⎿  Wrote 1 line to etl\__init__.py
-      1 """IMC BI take-home ETL: Extract -> Validate -> Transform -> Load
-        ."""
-
-● Let me simplify two spots before running: the cross-file tolerance and the
-  logging setup.
-
-● Update(etl\load.py)  ⎿  Added 3 lines, removed 2 lines
-      116      # Cross-dataset: the same measure must agree across every 
-           file it appears in
-      117      for column, source in [("sales", "sales_amount"), ("margin
-           ", "sales_margin")]:
-      118          totals = {d: controls[d][column]["total"] for d in con
-           trols if column in controls[d]}
-      119 +        tol = sum(controls[d][column]["tolerance"] for d in to
-          +tals)                                                         
-      120          spread = max(totals.values()) - min(totals.values())
-      120 -        report.check(STAGE, f"L02.cross_file.{column}", f"'{co
-          -lumn}' total is identical across all datasets",               
-      121 -                     spread <= rounding_tolerance(sum(1 for _ 
-          -in totals) * 5000), spread=spread, totals=totals)             
-      121 +        report.check(STAGE, f"L02.cross_file.{column}", f"'{co
-          +lumn}' total agrees across all datasets",                     
-      122 +                     spread <= tol, spread=spread, tolerance=t
-          +ol, totals=totals)                                            
-      123 
-      124      report.gate(STAGE)  # <- nothing has touched the dashboard
-            folder yet
-      125 
-
-● Update(etl\pipeline.py)
-  ⎿  Added 6 lines, removed 10 lines
-      80      p.add_argument("-v", "--verbose", action="store_true", help
-          ="log every PASS check, not only warnings/failures")
-      81      a = p.parse_args(argv)
-      82 
-      83 -    logging.basicConfig(level=logging.INFO if a.verbose else lo
-         -gging.WARNING,                                                 
-      84 -                        format="%(asctime)s %(levelname)-7s %(m
-         -essage)s", datefmt="%H:%M:%S")                                 
-      83 +    handler = logging.StreamHandler(sys.stdout)                
-      84 +    handler.setFormatter(logging.Formatter("%(asctime)s %(level
-         +name)-7s %(message)s", "%H:%M:%S"))                            
-      85      if not a.verbose:
-      86 -        log.setLevel(logging.WARNING)                          
-      87 -        # still show stage banners / final result              
-      88 -        stage_handler = logging.StreamHandler(sys.stdout)      
-      89 -        stage_handler.setLevel(logging.INFO)                   
-      90 -        stage_handler.addFilter(lambda r: r.getMessage().starts
-         -with(("STEP", "PIPELINE")))                                    
-      91 -        log.addHandler(stage_handler)                          
-      92 -        log.setLevel(logging.INFO)                             
-      93 -        logging.getLogger().handlers[0].setLevel(logging.WARNIN
-         -G)                                                             
-      86 +        # Show stage banners, the final result, and any WARN/FA
-         +IL check; hide the PASS noise.                                 
-      87 +        handler.addFilter(lambda r: r.levelno >= logging.WARNIN
-         +G or r.getMessage().startswith(("STEP", "PIPELINE")))          
-      88 +    log.addHandler(handler)                                    
-      89 +    log.setLevel(logging.INFO)                                 
-      90      try:
-      91          run(a.data_dir, a.publish_dir, a.audit_dir)
-      92      except DataQualityError as e:
-
-  Ran 1 shell command (ctrl+o to expand)
-
-● The fail-gate stopped the run before anything was published, because 52
-  balance-sheet accounts in AccountMaster have groups missing from
-  AccountGroupMaster. That only matters if expenses post to them, so I'm
-  weighting this check by expense value next. · summary
-
-● Update(etl\validate.py)
-  ⎿  Added 6 lines, removed 1 line
-      282                 exp["Account"], t["AccountMaster"]["Account"],
-           value=exp["ExpenseActual"].abs() + exp["ExpenseBudget"].abs())
-      283      _ref_check(report, "V09.expense_account_desc", "Expenses A
-           ccount exists in Accounts (descriptions)",
-      284                 exp["Account"], t["Accounts"]["Account"], sever
-           ity="warning")
-      285 +    # AccountMaster also lists accounts that never receive exp
-          +enses; only block if an                                       
-      286 +    # orphan account actually carries expense value.          
-      287 +    acct_value = (exp["ExpenseActual"].abs() + exp["ExpenseBud
-          +get"].abs()).groupby(exp["Account"]).sum()                    
-      288 +    am = t["AccountMaster"]                                   
-      289      _ref_check(report, "V09.account_group", "AccountMaster Acc
-           ountGroup exists in AccountGroupMaster",
-      286 -               t["AccountMaster"]["AccountGroup"], t["AccountG
-          -roupMaster"]["AccountGroup"])                                 
-      290 +               am["AccountGroup"], t["AccountGroupMaster"]["Ac
-          +countGroup"],                                                 
-      291 +               value=am["Account"].map(acct_value).fillna(0)) 
-      292 
-      293      cmap = t["CustomerMap"]
-      294      _ref_check(report, "V09.custmap_customer", "CustomerMap Cu
-           stKey exists in CustomerMaster",
-
-  Ran 1 shell command (ctrl+o to expand)
-
-● The pipeline checks all pass (257, no failures) and the 11 files are under 105
-  KB. The two transform warnings are expected, so I'm switching the de-dup log
-  to a narrower key-plus-row format next. · summary
-
-  Ran 1 shell command (ctrl+o to expand)
-
-● 97% of the 6.0M open-order book is dated Sep–Nov 2011, likely stale or
-  unbilled, so I'm putting it on the dashboard as a CFO item and then tackling
-  the two cleanups. · summary
-
-● Update(etl\transform.py)
-  ⎿  Added 6 lines, removed 1 line
-      32      report: DQReport,
-      33      measures: Optional[List[str]] = None,
-      34      fill: Optional[Dict[str, str]] = None,
-      35 +    expect_unmatched: bool = False,                            
-      36  ) -> pd.DataFrame:
-      36 -    """Many-to-one left join that cannot silently duplicate or 
-         -drop data."""                                                  
-      37 +    """Many-to-one left join that cannot silently duplicate or 
-         +drop data.                                                     
-      38 +                                                               
-      39 +    ``expect_unmatched`` is for joins onto a complete spine (e.
-         +g. every                                                       
-      40 +    region x month in the budget), where months without sales a
-         +re normal.                                                     
-      41 +    """                                                        
-      42      measures = [m for m in (measures or []) if m in left.column
-          s]
-      43 
-      44      dup = right.duplicated(right_on, keep=False)
-
-● Update(etl\transform.py)
-  ⎿  Added 7 lines, removed 3 lines
-      63 
-      64      unmatched = out["_match"] == "left_only"
-      65      unmatched_value = exact_sum(out.loc[unmatched, measures[0]]
-          .tolist()) if measures else None
-      66 -    report.check(STAGE, f"T04.all_matched.{name}", f"every row 
-         -finds a match in join '{name}'",                               
-      67 -                 not unmatched.any(), severity="warning", unmat
-         -ched_rows=int(unmatched.sum()),                                
-      68 -                 unmatched_value=unmatched_value)              
-      66 +    if expect_unmatched:                                       
-      67 +        report.check(STAGE, f"T04.spine_join.{name}", f"spine j
-         +oin '{name}' (unmatched spine rows are expected)",             
-      68 +                     True, unmatched_rows=int(unmatched.sum()))
-      69 +    else:                                                      
-      70 +        report.check(STAGE, f"T04.all_matched.{name}", f"every 
-         +row finds a match in join '{name}'",                           
-      71 +                     not unmatched.any(), severity="warning", u
-         +nmatched_rows=int(unmatched.sum()),                            
-      72 +                     unmatched_value=unmatched_value)          
-      73      report.gate(STAGE)
-      74 
-      75      out = out.drop(columns="_match")
-
-● Update(etl\transform.py)
-  ⎿  Added 3 lines, removed 2 lines
-      144                                                  open_lines=("O
-           pen Order Amount", "size")))
-      145 
-      146      out = safe_join(spine, sales, left_on=["period", "region"]
-           , right_on=["period", "region"],
-      147 -                    name="budget_spine_to_sales", report=repor
-          -t, measures=["budget"])                                       
-      147 +                    name="budget_spine_to_sales", report=repor
-          +t, measures=["budget"], expect_unmatched=True)                
-      148      out = safe_join(out, opn, left_on=["period", "region"], ri
-           ght_on=["period", "region"],
-      149 -                    name="budget_spine_to_open_orders", report
-          -=report, measures=["budget", "sales"])                        
-      149 +                    name="budget_spine_to_open_orders", report
-          +=report, measures=["budget", "sales"],                        
-      150 +                    expect_unmatched=True)                    
-      151      num = ["sales", "cost", "margin", "qty", "lines", "open_or
-           ders", "open_lines"]
-      152      out[num] = out[num].fillna(0)
-      153      out[["lines", "open_lines"]] = out[["lines", "open_lines"]
-           ].astype(int)
-
-● Update(etl\validate.py)
-  ⎿  Added 10 lines, removed 2 lines
-      104          dropped.append(df[empty_shadow].assign(_dedupe_reason=
-           "empty row; same key has a populated row"))
-      105      df = df[~empty_shadow]
-      106 
-      107 -    dropped_df = pd.concat(dropped) if dropped else df.iloc[0:
-          -0].assign(_dedupe_reason=pd.Series(dtype=str))                
-      108 -    dropped_df.insert(0, "_table", spec.name)                 
-      107 +    dropped_all = pd.concat(dropped) if dropped else df.iloc[0
-          +:0].assign(_dedupe_reason=pd.Series(dtype=str))               
-      108 +    # Narrow, human-readable audit log: one line per dropped r
-          +ow.                                                           
-      109 +    data_cols = [c for c in spec.columns]                     
-      110 +    dropped_df = pd.DataFrame({                               
-      111 +        "table": spec.name,                                   
-      112 +        "key": dropped_all[key].astype(str).agg(" | ".join, ax
-          +is=1) if len(dropped_all) else pd.Series(dtype=str),          
-      113 +        "reason": dropped_all["_dedupe_reason"],              
-      114 +        "source_row": dropped_all[data_cols].astype(object).wh
-          +ere(dropped_all[data_cols].notna(), r"\N")                    
-      115 +                      .astype(str).agg(",".join, axis=1) if le
-          +n(dropped_all) else pd.Series(dtype=str),                     
-      116 +    })                                                        
-      117 
-      118      conflicts = df[df.duplicated(key, keep=False)].sort_values
-           (key)
-      119      report.check(
-
-  Ran 1 shell command (ctrl+o to expand)
-
-● Let me verify the claim I wrote about CustomerAddressMaster before keeping it.
-
-  Ran 1 shell command (ctrl+o to expand)
-
-● Update(etl\config.py)
-  ⎿  Added 1 line, removed 1 line
-      91 
-      92  # Tables in DATA_FILES.md deliberately not used, with the reaso
-          n (kept for the audit trail).
-      93  UNUSED_TABLES = {
-      94 -    "CustomerAddressMaster": "Address detail not needed for CFO
-         - view; every Country value is 'Australia' while cities are US, 
-         -so it is not reliable for geography.",                         
-      94 +    "CustomerAddressMaster": "Address detail not needed for CFO
-         + view; Country is Australia/New Zealand while cities and zip co
-         +des are US, so it is not reliable for geography; sales are anal
-         +ysed by fact Region instead.",                                 
-      95      "LanguageList": "UI translation helper from the legacy app,
-           not business data.",
-      96      "Translations": "UI translation helper from the legacy app,
-           not business data.",
-      97  }
-
-● Now tests that prove the failure paths actually block publishing, which is the
-  core requirement:
-
-● Write(tests\test_pipeline.py)
-  ⎿  Wrote 145 lines to tests\test_pipeline.py
-       1 """Tests for the data-quality guarantees.
-       2
-       3 Unit tests prove each guard trips on bad input; end-to-end tests
-          prove a failed
-       4 run never touches the published dashboard data.
-       5 """
-       6 from __future__ import annotations
-       7
-       8 import json
-       9 import shutil
-     … +136 lines (ctrl+o to expand)
-
-  Ran 1 shell command (ctrl+o to expand)
-
-● The test caught that a row with an extra field made pandas quietly treat the
-  first column as the index. I'm making extract reject malformed rows and
-  repointing the test at that check. · summary
-
-● Update(etl\extract.py)
-  ⎿  Added 2 lines
-      35      return pd.read_csv(
-      36          path,
-      37          dtype=str,
-      38 +        index_col=False,         # never infer an index from a 
-         +row with extra fields                                          
-      39 +        on_bad_lines="error",    # a row with the wrong number 
-         +of fields is a hard error                                      
-      40          keep_default_na=False,   # do not turn '', 'NA', 'null'
-           ... into NaN
-      41          na_values=[NA_TOKEN],    # only \N is missing
-      42          encoding="utf-8",
-
-● Update(etl\extract.py)
-  ⎿  Added 9 lines, removed 1 line
-       86          if not exists:
-       87              continue
-       88 
-       89 -        df = read_raw(path)                                   
-       89 +        try:                                                  
-       90 +            df = read_raw(path)                               
-       91 +            parse_error = None                                
-       92 +        except (pd.errors.ParserError, UnicodeDecodeError) as 
-          +exc:                                                          
-       93 +            parse_error = str(exc).strip()                    
-       94 +        report.check(STAGE, f"E01.parse.{name}", f"{spec.file}
-          + parses as UTF-8 CSV with consistent field counts",           
-       95 +                     parse_error is None, error=parse_error)  
-       96 +        if parse_error is not None:                           
-       97 +            continue                                          
-       98          raw[name] = df
-       99          files[name] = {"file": spec.file, "sha256": _sha256(pa
-           th), "rows": len(df), "columns": list(df.columns)}
-      100 
-
-● Update(tests\test_pipeline.py)
-  ⎿  Added 5 lines, removed 1 line
-      121      ("ProductGroupMaster.csv", "2,Baked Goods", "1,Baked Goods
-           ", "V03.key_unique.ProductGroupMaster"),
-      122      # a sales line whose margin no longer adds up
-      123      ("FactTable.csv", ",2012-05-01\n", ",2012-05-01\n", None),
-      124 +    # malformed row (unquoted thousands separator adds a field
-          +)                                                             
-      125 +    ("Budget.csv", "Africa_201001,67900", "Africa_201001,67,90
-          +0", "E01.parse.Budget"),                                      
-      126      # text in a numeric column
-      125 -    ("Budget.csv", "Africa_201001,67900", "Africa_201001,67,90
-          -0", "E02.columns.Budget"),                                    
-      127 +    ("Budget.csv", "Africa_201001,67900", "Africa_201001,67k",
-          + "V01.numeric.Budget.Budget Amount"),                         
-      128 +    # a fact key with no customer master record               
-      129 +    ("CustomerMaster.csv", "\n10004245,", "\n99999999,", "V09.
-          +fact_customer"),                                              
-      130  ])
-      131  def test_failed_run_does_not_publish(workspace, table, old, ne
-           w, failing_check):
-      132      data, publish, audit = workspace
-
-  Ran 1 shell command (ctrl+o to expand)
-
-● With index_col=False, pandas only warns and truncates the extra field, which
-  is still silent data loss. I'll add a strict field-count pre-scan with the csv
-  module instead.
-
-● Update(etl\extract.py)
-  ⎿  Added 12 lines, removed 1 line
-      31      return h.hexdigest()
-      32 
-      33 
-      34 +def _check_field_counts(path: Path) -> None:                   
-      35 +    """pandas silently truncates or re-indexes rows with extra 
-         +fields; refuse them."""                                        
-      36 +    with path.open(newline="", encoding="utf-8") as fh:        
-      37 +        reader = csv.reader(fh)                                
-      38 +        width = len(next(reader))                              
-      39 +        for line_no, row in enumerate(reader, start=2):        
-      40 +            if len(row) != width:                              
-      41 +                raise pd.errors.ParserError(                   
-      42 +                    f"line {line_no}: expected {width} fields, 
-         +found {len(row)}")                                             
-      43 +                                                               
-      44 +                                                               
-      45  def read_raw(path: Path) -> pd.DataFrame:
-      46 +    _check_field_counts(path)                                  
-      47      return pd.read_csv(
-      48          path,
-      49          dtype=str,
-      50          index_col=False,         # never infer an index from a 
-          row with extra fields
-      39 -        on_bad_lines="error",    # a row with the wrong number 
-         -of fields is a hard error                                      
-      51          keep_default_na=False,   # do not turn '', 'NA', 'null'
-           ... into NaN
-      52          na_values=[NA_TOKEN],    # only \N is missing
-      53          encoding="utf-8",
-
-● Update(etl\extract.py)  ⎿  Added 1 line
-      11  """
-      12  from __future__ import annotations
-      13 
-      14 +import csv                                                     
-      15  import hashlib
-      16  from pathlib import Path
-      17  from typing import Dict, Tuple
-
-  Ran 1 shell command (ctrl+o to expand)
-
-● ETL done: 12 tests pass, including 5 corruption scenarios that each block
-  publishing. Next is the React dashboard. I'll load the dataviz guidance before
-  writing any chart code.
-
-● Skill(dataviz)
-  ⎿  Loaded skill
-
-  Ran 1 shell command (ctrl+o to expand)
-
-● I'm using the skill's default palette and Recharts, and building the dashboard
-  now, starting with the integrity-checking loader as the front-end
-  data-quality gate. · summary
-
-● Write(dashboard\package.json)
-  ⎿  Wrote 22 lines to dashboard\package.json
-       1 {
-       2   "name": "imc-cfo-dashboard",
-       3   "private": true,
-       4   "version": "1.0.0",
-       5   "type": "module",
-       6   "scripts": {
-       7     "dev": "vite",
-       8     "build": "vite build",
-       9     "preview": "vite preview",
-      10     "test": "vitest run"
-     … +12 lines (ctrl+o to expand)
-
-● Write(dashboard\vite.config.js)
-  ⎿  Wrote 7 lines to dashboard\vite.config.js
-      1 import { defineConfig } from "vite";
-      2 import react from "@vitejs/plugin-react";
-      3
-      4 export default defineConfig({
-      5   plugins: [react()],
-      6   server: { port: 5173, open: false },
-      7 });
-
-● Write(dashboard\index.html)
-  ⎿  Wrote 12 lines to dashboard\index.html
-       1 <!DOCTYPE html>
-       2 <html lang="en">
-       3   <head>
-       4     <meta charset="UTF-8" />
-       5     <meta name="viewport" content="width=device-width, initial-s
-         cale=1.0" />
-       6     <title>Business performance – CFO dashboard</title>
-       7   </head>
-       8   <body>
-       9     <div id="root"></div>
-     … +3 lines (ctrl+o to expand)
-
-● Write(dashboard\src\data\integrity.js)
-  ⎿  Wrote 132 lines to dashboard\src\data\integrity.js
-       1 /**
-       2  * Front-end data-quality gate.
-       3  *
-       4  * The dashboard never trusts a JSON file just because it exists
-         . Before anything
-       5  * renders, every dataset listed in manifest.json is re-verified
-          in the browser:
-       6  *
-       7  *   F01  manifest status is PASSED and the pipeline DQ report s
-         ays PASSED
-     … +125 lines (ctrl+o to expand)
-
-● Now the pure metric functions, including a view-level reconciliation that
-  re-checks, for whatever filter is selected, that every panel's totals agree
-  with the KPI tiles:
-
-● Write(dashboard\src\data\metrics.js)
-  ⎿  Wrote 195 lines to dashboard\src\data\metrics.js
-       1 /**
-       2  * Pure functions turning the verified, pre-aggregated datasets
-         into the
-       3  * numbers on screen.  No component does arithmetic of its own,
-         so every figure
-       4  * can be traced back to one function here.
-       5  */
-       6 import { preciseSum } from "./integrity.js";
-       7
-       8 export const ALL = "All regions";
-     … +187 lines (ctrl+o to expand)
-
-● Now theme and formatting helpers, then the components:
-
-● Write(dashboard\src\theme.js)
-  ⎿  Wrote 35 lines to dashboard\src\theme.js
-       1 import { useEffect, useState } from "react";
-       2
-       3 // Validated default palette (dataviz reference instance): light
-          and dark are separately stepped.
-       4 export const THEMES = {
-       5   light: {
-       6     surface: "#ffffff", page: "#f9f9f9", ink: "#191919", ink2: "
-         #666666",
-       7     grid: "#e7e7e7", axis: "#c2c2c2",
-       8     series1: "#257de0", series2: "#f47230",
-     … +27 lines (ctrl+o to expand)
-
-● Write(dashboard\src\format.js)
-  ⎿  Wrote 39 lines to dashboard\src\format.js
-       1 // Amounts are in an unspecified common currency: never print a
-         currency symbol.
-       2
-       3 export function money(v, digits) {
-       4   if (v === null || v === undefined || Number.isNaN(v)) return "
-         –";
-       5   const a = Math.abs(v);
-       6   const sign = v < 0 ? "−" : "";
-       7   if (a >= 1e6) return `${sign}${(a / 1e6).toFixed(digits ?? (a
-         >= 1e7 ? 1 : 2))}M`;
-     … +32 lines (ctrl+o to expand)
-
-● Update(dashboard\src\theme.js)
-  ⎿  Added 1 line, removed 1 line
-      16      grid: "#303030", axis: "#474747",
-      17      series1: "#338ced", series2: "#e76624",
-      18      up: "#338ced", down: "#eb6263",
-      19 -    ordinal: ["#0f4a96", "#1757ac", "#1b64be", "#2370cd", "#338
-         -ced", "#6aabf1"].reverse().reverse(),                          
-      19 +    ordinal: ["#1757ac", "#1b64be", "#2370cd", "#257de0", "#338
-         +ced", "#6aabf1"], // no darker than step 600 on dark           
-      20      good: "#0aac23", warning: "#fbb315", serious: "#f18a59", cr
-          itical: "#dc3c3d", goodText: "#53c556",
-      21      wash: "rgba(51,140,237,0.12)",
-      22    },
-
-● Write(dashboard\src\components\ui.jsx)
-  ⎿  Wrote 83 lines to dashboard\src\components\ui.jsx
-       1 import React from "react";
-       2
-       3 export function Card({ title, subtitle, children, className = ""
-         , aside }) {
-       4   return (
-       5     <section className={`card ${className}`}>
-       6       <header className="card-head">
-       7         <div>
-       8           <h2>{title}</h2>
-       9           {subtitle && <p className="sub">{subtitle}</p>}
-     … +74 lines (ctrl+o to expand)
-
-● Write(dashboard\src\components\charts.jsx)
-  ⎿  Wrote 146 lines to dashboard\src\components\charts.jsx
-       1 import React, { useState } from "react";
-       2 import {
-       3   Bar, BarChart, CartesianGrid, Cell, Legend, Line, LineChart, R
-         eferenceArea, ReferenceLine,
-       4   ResponsiveContainer, Tooltip, XAxis, YAxis,
-       5 } from "recharts";
-       6 import { money, pct, full } from "../format.js";
-       7 import { Card, ChartTooltip, TableToggle } from "./ui.jsx";
-       8
-       9 const axisProps = (t) => ({
-     … +137 lines (ctrl+o to expand)
-
-● Write(dashboard\src\components\DataQuality.jsx)
-  ⎿  Wrote 121 lines to dashboard\src\components\DataQuality.jsx
-       1 import React, { useState } from "react";
-       2 import { full } from "../format.js";
-       3 import { Card } from "./ui.jsx";
-       4
-       5 const LABELS = {
-       6   sales_amount: "Sales amount", sales_cost: "Sales cost", sales_
-         margin: "Sales margin", sales_quantity: "Sales quantity",
-       7   sales_lines: "Invoiced lines", open_order_amount: "Open order
-         amount", budget_amount: "Sales budget",
-       8   expense_actual: "Expense actual", expense_budget: "Expense bud
-     … +114 lines (~6 KB) (ctrl+o to expand)
-
-● Now the main App that ties it together:
-
-● Write(dashboard\src\App.jsx)
-  ⎿  Wrote 367 lines to dashboard\src\App.jsx
-       1 import React, { useEffect, useMemo, useState } from "react";
-       2 import { loadVerifiedData } from "./data/integrity.js";
-       3 import {
-       4   ALL, actualPeriods, comparisonWindow, compareBy, expenseAccoun
-         ts, expenseByGroup, kpis,
-       5   latestActualPeriod, monthlyTrend, openOrderBook, reconcileView
-         , regionTable,
-       6 } from "./data/metrics.js";
-       7 import { money, pct, pp, full, status } from "./format.js";
-       8 import { useTheme } from "./theme.js";
-     … +359 lines (ctrl+o to expand)
-
-● Update(dashboard\src\App.jsx)
-  ⎿  Added 2 lines, removed 1 line
-      134            <Delta value={k.contribution - k.pyContribution} tex
-           t={money(k.contribution - k.pyContribution)} suffix="vs prior 
-           year" />
-      135          </StatTile>
-      136          <StatTile label="Open order book" value={money(openTot
-           al)}>
-      137 -          <span className="muted">{pct(openStale / openTotal, 
-          -0, false)} dated 6+ months before {sel.month_label} {sel.fisca
-          -l_year === Number(latest.slice(0, 4)) ? "" : ""}{latest}</span
-          ->                                                             
-      137 +          <span className="muted">{region}, all order months</
-          +span>                                                         
-      138 +          <Delta value={-openStale} text={`${pct(openStale / o
-          +penTotal, 0, false)} dated 6+ months before ${latest}`} />    
-      139          </StatTile>
-      140        </section>
-      141 
-
-● Update(dashboard\src\App.jsx)
-  ⎿  Added 1 line, removed 1 line
-      299            </table>
-      300          </Card>
-      301 
-      302 -        <Card title="Open order book by order month (YYYYMM)" 
-          -subtitle={`${region}. ${money(openTotal)} open; ${money(openSt
-          -ale)} is more than 5 months older than ${latest}.`} className=
-          -"span-2">                                                     
-      302 +        <Card title="Open order book by order month (YYYYMM)" 
-          +subtitle={`${region}. ${money(openTotal)} open; ${money(openSt
-          +ale)} is dated 6+ months before the latest actuals month (${la
-          +test}).`} className="span-2">                                 
-      303            <Columns t={t} rows={openBook} x="period" y="amount"
-            color={t.series1} height={200}
-      304              labelFormat={(v) => (v > openTotal * 0.05 ? money(
-           v) : "")}
-      305              tooltipRows={(p) => [[p.period, ""], ["Open order 
-           amount", full(p.amount)]]} />
-
-● Write(dashboard\src\main.jsx)
-  ⎿  Wrote 10 lines to dashboard\src\main.jsx
-       1 import React from "react";
-       2 import { createRoot } from "react-dom/client";
-       3 import App from "./App.jsx";
-       4 import "./styles.css";
-       5
-       6 createRoot(document.getElementById("root")).render(
-       7   <React.StrictMode>
-       8     <App />
-       9   </React.StrictMode>
-      10 );
-● Write(dashboard\src\styles.css)
-  ⎿  Wrote 114 lines to dashboard\src\styles.css
-       1 :root {
-       2   color-scheme: light;
-       3   --page: #f9f9f9; --surface: #ffffff; --ink: #191919; --ink2: #
-         666666;
-       4   --grid: #e7e7e7; --axis: #c2c2c2; --ring: rgba(11, 11, 11, 0.1
-         0);
-       5   --good: #0aac23; --warning: #fbb315; --serious: #f18a59; --cri
-         tical: #dc3c3d;
-       6   --good-text: #006c10; --bad-text: #b3261e; --accent: #257de0;
-         --wash: rgba(37, 125, 224, 0.08);
-     … +108 lines (ctrl+o to expand)
-
-● Front-end tests for the browser DQ gate and the metric logic:
-
-● Write(dashboard\src\data\integrity.test.js)
-  ⎿  Wrote 81 lines to dashboard\src\data\integrity.test.js
-       1 import { describe, expect, it } from "vitest";
-       2 import { readFileSync, existsSync } from "node:fs";
-       3 import { createHash } from "node:crypto";
-       4 import { preciseSum, toRecords, verifyDataset } from "./integrit
-         y.js";
-       5 import { comparisonWindow, kpis, latestActualPeriod, reconcileVi
-         ew, ALL } from "./metrics.js";
-       6
-       7 const entry = {
-       8   dataset: "x", file: "x.json", rows: 2, sha256: "abc",
-     … +73 lines (ctrl+o to expand)
-
-  Ran 1 shell command (ctrl+o to expand)
-
-● All 19 front-end tests pass, including a sweep confirming every month × mode ×
-  region view reconciles. Building and checking it renders:
-
-  Ran 1 shell command (ctrl+o to expand)
-
-● Build is fine (the size warning is Recharts, gzipped to 170 KB). To actually
-  see it, I'll start the dev server and take a headless Edge screenshot.
-
-  Read 1 file, ran 3 shell commands (ctrl+o to expand)
-
-● The page is blank: no loading text either, which suggests a runtime error. Let
-  me dump the DOM and console output.
-
-  Ran 1 shell command (ctrl+o to expand)
-
-● The pct call in App.jsx was meant for the metrics percent-change function,
-  since two functions share that name. I'm renaming the metrics import and
-  adding an error boundary so runtime errors show a visible message instead of a
-  blank page. · summary
-
-  Read 1 file, ran 3 shell commands (ctrl+o to expand)
-
-● The report renders and all checks pass. Asia (+711%), Pacific (+2,179%), one
-  customer (+132,244%) and Paracel (3.66M down to 0) show swings that large, so
-  I'm checking whether they're real or a bug in my logic. · summary
-
-  Ran 1 shell command (ctrl+o to expand)
-
-● Those swings reflect real customer concentration and churn rather than a logic
-  error, so I'll flag that for the CFO. I'm also polishing the dashboard by
-  capping absurd percentages, grouping the 25 turn bands into 6, and stopping
-  the open-order axis at zero. · summary
-
-● Update(dashboard\src\format.js)
-  ⎿  Added 1 line
-      16 
-      17  export function pct(v, digits = 1, signed = true) {
-      18    if (v === null || v === undefined || !Number.isFinite(v)) ret
-          urn "–";
-      19 +  if (v > 9.99) return ">+999%"; // growth off a tiny base is n
-         +ot meaningful as a precise figure                              
-      20    const s = (v * 100).toFixed(digits);
-      21    return `${signed && v > 0 ? "+" : ""}${s.replace("-", "−")}%`
-          ;
-      22  }
-
-  Read 1 file (ctrl+o to expand)
-
-● Update(dashboard\src\App.jsx)
-  ⎿  Added 13 lines, removed 2 lines
-      66    const openTotal = openBook.reduce((s, r) => s + r.amount, 0);
-      67    const openStale = openBook.filter((r) => r.period < shiftMont
-          hs(latest, -5)).reduce((s, r) => s + r.amount, 0);
-      68 
-      69 -  const attention = buildAttention({ k, win, regionsTbl, produc
-         -ts, opexAccounts, openTotal, openStale, arOpen, arOverdue31, in
-         -vTotal, invSlow, region });                                    
-      70 -                                                               
-      69    const topCustomers = [...customers].sort((a, b) => b.sales -
-          a.sales).slice(0, 10);
-      70 +  const lost = customers.filter((c) => c.pySales > 0 && c.sales
-         + <= 0);                                                        
-      71 +  const concentration = {                                      
-      72 +    top3Share: topCustomers.slice(0, 3).reduce((s, c) => s + c.
-         +sales, 0) / k.sales,                                           
-      73 +    lostCount: lost.length,                                    
-      74 +    lostPySales: lost.reduce((s, c) => s + c.pySales, 0),      
-      75 +    activeNow: customers.filter((c) => c.sales > 0).length,    
-      76 +    activePy: customers.filter((c) => c.pySales > 0).length,   
-      77 +  };                                                           
-      78 +  const attention = buildAttention({ k, win, regionsTbl, produc
-         +ts, opexAccounts, openTotal, openStale, arOpen, arOverdue31, in
-         +vTotal, invSlow, region, concentration });                     
-      79 +                                                               
-      80 +  // Presentation grouping of the 25 narrow stock-turn bands in
-         +to 6 readable ones (totals unchanged).                         
-      81 +  const invBands = groupTurnBands(inv);                        
-      82 +                                                               
-      83    const decliners = [...customers].filter((c) => c.pySales > 0)
-          .sort((a, b) => a.change - b.change).slice(0, 8);
-      84    const maxCust = Math.max(...topCustomers.map((c) => c.sales),
-           1);
-      85    const channelRows = [...channels].sort((a, b) => b.sales - a.
-          sales);
-
-● Update(dashboard\src\App.jsx)
-  ⎿  Added 3 lines, removed 3 lines
-      296          </Card>
-      297 
-      298          <Card title="Inventory by stock-turn band" subtitle={`
-           Undated snapshot at cost, all regions. ${money(invTotal)} tota
-           l; ${pct(invSlow / invTotal, 0, false)} turns under 3×.`}>
-      299 -          <Columns t={t} rows={inv.map((r) => ({ ...r, band: r
-          -.turns_class.replace(" <= Turns < ", "–") }))} x="band" y="sto
-          -ck_value"                                                     
-      300 -            color={t.series1} height={220} labelFormat={(v) =>
-          - (v > invTotal * 0.06 ? money(v) : "")}                       
-      301 -            tooltipRows={(p) => [[p.turns_class, ""], ["Stock 
-          -value", money(p.stock_value)], ["Items", p.items], ["Units", f
-          -ull(p.stock_units)]]} />                                      
-      299 +          <Columns t={t} rows={invBands} x="band" y="stock_val
-          +ue"                                                           
-      300 +            color={t.series1} height={220} labelFormat={(v) =>
-          + money(v)}                                                    
-      301 +            tooltipRows={(p) => [[`${p.band} turns a year`, ""
-          +], ["Stock value", money(p.stock_value)], ["Share", pct(p.stoc
-          +k_value / invTotal, 0, false)], ["Items", p.items]]} />       
-      302            <h3>Slow movers (under 3 turns), highest value</h3>
-      303            <table className="tbl tbl-tight">
-      304              <thead><tr><th>Item</th><th className="num">Stock
-           value</th><th className="num">Units</th></tr></thead>
-
-● Update(dashboard\src\App.jsx)
-  ⎿  Added 13 lines
-      332    );
-      333  }
-      334 
-      335 +function groupTurnBands(inv) {                                
-      336 +  const bands = [["Under 3", 0, 3], ["3–6", 3, 6], ["6–12", 6,
-          + 12], ["12–24", 12, 24], ["24–48", 24, 48], ["48+", 48, Infini
-          +ty]];                                                         
-      337 +  const out = bands.map(([band]) => ({ band, stock_value: 0, i
-          +tems: 0 }));                                                  
-      338 +  const unclassified = { band: "Unclassified", stock_value: 0,
-          + items: 0 };                                                  
-      339 +  for (const r of inv) {                                      
-      340 +    const i = r.turns_floor === null ? -1 : bands.findIndex(([
-          +, lo, hi]) => r.turns_floor >= lo && r.turns_floor < hi);     
-      341 +    const target = i < 0 ? unclassified : out[i];             
-      342 +    target.stock_value += r.stock_value;                      
-      343 +    target.items += r.items;                                  
-      344 +  }                                                           
-      345 +  return unclassified.items ? [...out, unclassified] : out;   
-      346 +}                                                             
-      347 +                                                              
-      348  function shiftMonths(period, n) {
-      349    const [y, m] = period.split("-").map(Number);
-      350    const d = new Date(Date.UTC(y, m - 1 + n, 1));
-
-● Update(dashboard\src\App.jsx)
-  ⎿  Added 5 lines, removed 1 line
-      352  }
-      353 
-      354  /** Plain-language call-outs, ordered by severity. Every numbe
-           r comes from metrics.js. */
-      355 -function buildAttention({ k, win, regionsTbl, products, opexAc
-          -counts, openTotal, openStale, arOpen, arOverdue31, invTotal, i
-          -nvSlow, region }) {                                           
-      355 +function buildAttention({ k, win, regionsTbl, products, opexAc
-          +counts, openTotal, openStale, arOpen, arOverdue31, invTotal, i
-          +nvSlow, region, concentration }) {                            
-      356    const out = [];
-      357 +  if (concentration.lostCount > 0 && concentration.lostPySales
-          + > 0.05 * k.pySales) {                                        
-      358 +    out.push({ s: { level: "critical", icon: "✕", label: "Need
-          +s attention" },                                               
-      359 +      text: `Customer concentration: the top 3 customers are $
-          +{pct(concentration.top3Share, 0, false)} of sales. ${concentra
-          +tion.lostCount} customers with ${money(concentration.lostPySal
-          +es)} of sales in ${win.pyLabel} have bought nothing this perio
-          +d (${concentration.activeNow} active vs ${concentration.active
-          +Py}).` });                                                    
-      360 +  }                                                           
-      361    out.push({
-      362      s: status(k.salesVsBudget),
-      363      text: `Sales ${money(k.sales)} are ${pct(k.salesVsBudget)}
-            vs budget (${money(k.budgetGap)}) and ${pct(k.salesVsPy)} vs 
-           ${win.pyLabel}.`,
-
-● Update(dashboard\src\components\charts.jsx)
-  ⎿  Added 1 line, removed 1 line
-      109        <BarChart data={rows} margin={{ top: 18, right: 8, left:
-            0, bottom: 0 }} barCategoryGap={2}>
-      110          <CartesianGrid stroke={t.grid} vertical={false} />
-      111          <XAxis dataKey={x} {...axisProps(t)} interval={0} font
-           Size={11} />
-      112 -        <YAxis {...axisProps(t)} tickFormatter={(v) => yFormat
-          -(v, 1)} axisLine={false} width={52} />                        
-      112 +        <YAxis {...axisProps(t)} tickFormatter={(v) => yFormat
-          +(v, 1)} axisLine={false} width={52} domain={[0, "auto"]} allow
-          +DataOverflow />                                               
-      113          <Tooltip cursor={{ fill: t.wash }} content={<ChartTool
-           tip rows={tooltipRows} />} />
-      114          <Bar dataKey={y} maxBarSize={24} radius={[4, 4, 0, 0]}
-            isAnimationActive={false}
-      115            label={labelFormat ? { position: "top", fill: t.ink2
-           , fontSize: 11, formatter: labelFormat } : false}>
-
-  Read 1 file, ran 1 shell command (ctrl+o to expand)
-
-● Looks good. One thing looks suspicious though: "Opex vs budget" shows +0.1%
-  for every region. I'll check that against the raw CSV before trusting it.
-
-  Ran 1 shell command (ctrl+o to expand)
-
-● Every region shows the same expense variance in every period, so expenses are
-  allocated top-down rather than booked locally. I'm adding a caveat so a CFO
-  doesn't read the column as regional cost control. · summary
-
-  Ran 1 shell command (ctrl+o to expand)
-
-● Now proving the front-end gate end to end: I'll tamper with one published
-  number and check the browser blocks the dashboard. Then I'll restore the file
-  by re-running the pipeline.
-
-  Read 1 file, ran 2 shell commands (ctrl+o to expand)
-
-● The browser gate blocks the dashboard and names the 3 failed checks. I'll fix
-  the overflowing details column, then restore the data by re-running the
-  pipeline.
-
-  Ran 1 shell command (ctrl+o to expand)
-
-● Now the repo files: requirements, .gitignore and README.
-  Ran 1 shell command (ctrl+o to expand)
-
-● Write(requirements.txt)
-  ⎿  Wrote 3 lines to requirements.txt
-      1 pandas==2.2.3
-      2 numpy==2.0.2
-      3 pytest==8.4.2
-
-● Write(.gitignore)
-  ⎿  Wrote 23 lines to .gitignore
-       1 # environments / installed packages
-       2 .venv/
-       3 venv/
-       4 __pycache__/
-       5 *.pyc
-       6 .pytest_cache/
-       7 dashboard/node_modules/
-       8 dashboard/dist/
-       9
-      10 # source data is supplied separately (see README: put the CSVs i
-     … +14 lines (ctrl+o to expand)
-
-● Write(data\README.md)
-  ⎿  Wrote 2 lines to data\README.md
-      1 Put the original assignment CSVs in this folder (`FactTable.csv`,
-         `Budget.csv`, ...).
-      2 They are not committed to the repository. See `DATA_FILES.md` in
-        the repo root.
-
-● Write(README.md)
-  ⎿  Wrote 140 lines to README.md
-      1 # CFO business-performance dashboard
-      2
-      3 This project has two parts:
-      4 - a Python pipeline that reads the supplied CSVs, checks them and
-         writes small pre-aggregated JSON files;
-      5 - a one-page React dashboard that reads those files.
-      6
-      7 If any data-quality check fails, the pipeline stops and the dashb
-        oard is not updated. The dashboard checks the files again in the
-        browser and shows no figures if anything does not reconcile.
-     … +133 lines (ctrl+o to expand)
-
-● Now creating the local git repo and the first commit:
-
-  Ran 2 shell commands (ctrl+o to expand)
-
-● Stop Task
-  ⎿  cd "/c/Users/cm383/Desktop/IMC Takehome/01_Candidate/dashboard" && npx
-     vite --port 5173 --strictPort · stopped
-
-● I've built the pipeline and dashboard and committed them to a new local git
-  repo (branch main, one commit) with a README. The pipeline passes 279 checks
-  with 0 failures and 1 warning. All tests pass: 12 for the pipeline, 19 for the
-  dashboard. I also opened the dashboard in a headless browser and checked the
-  screenshots.
-
-  ETL (etl/) has one module per step: Extract, Validate, Transform and Load.
-  Each step ends with a gate that stops the run if a check fails.
-  - Input totals: Extract reads every column as text and records the totals
-    straight from the raw CSVs. Everything later is reconciled back to these
-    numbers.
-  - Duplicate keys: every key is checked for uniqueness before it's joined. Two
-    tables had duplicates:
-    - AccountGroupMaster: 27 rows but only 3 keys, all exact copies. The copies
-      are dropped.
-    - InventoryBalances: 12 products appear twice, once with data and once
-      completely empty. The empty copy is dropped.
-
-    Every dropped row is listed in output/audit/dedupe_log.csv. If two rows ever
-    share a key but hold different data, the run fails rather than guessing.
-  - Joins: after each join, the pipeline checks that no rows were added or lost
-    and no total changed. Budget is joined only after sales are summed by region
-    and month, so it can't be counted twice.
-  - Fail-safe publishing: each output total must match the input total within
-    rounding. Files are written to a staging folder and only replace the
-    dashboard's data once every check passes. A failed run leaves the last good
-    data in place and writes the reasons to output/audit/.
-
-  Dashboard (dashboard/) loads 11 small summary files, about 450 KB in total,
-  instead of the 12 MB fact table.
-  - Browser checks: before showing anything, it re-checks each file's checksum
-    and row count. It also re-adds every total and compares it with the input
-    totals.
-  - Per-view checks: every time a filter changes, it checks that the headline
-    figures equal the totals in each breakdown. If anything disagrees, it shows
-    a "Dashboard blocked" screen instead of numbers. I tested this by editing
-    one figure in a published file: the dashboard was blocked and listed the 3
-    failed checks.
-
-  Things in the data the dashboard flags:
-  - Stale orders: 97% of the 6.04M open-order book is dated Sep–Nov 2011, 6+
-    months before the latest actuals.
-  - Customer concentration: the top 3 customers are 55% of year-to-date sales.
-    35 customers who bought last year have bought nothing so far this year.
-  - Regional expenses: every region has exactly the same expense-vs-budget gap
-    each month, so expenses look allocated from the top rather than recorded
-    locally. The dashboard says this.
-  - Reporting month: it defaults to May 2012, the latest month with actuals, and
-    states that the data doesn't confirm it's closed.
-  - Fields left out: OrderDate, Promised Delivery Date and Late Shipment, as the
-    brief requires. The README explains why.
-
-  To run it:
-  .venv\Scripts\activate
-  python -m etl
-  cd dashboard
-  npm run dev
-  Then open http://localhost:5173. .venv and node_modules are already installed
-  on this machine.
-
-  A few things to know:
-  - Not committed: the CSVs in data/ (the brief says the reviewers use their own
-    copy), the generated JSON and output/ (rebuilt by python -m etl), and the
-    CombinedAccountMaster.csv your notebook produced. ETL.ipynb is committed
-    unchanged.
-  - AI_USAGE.md is still the blank template. The brief requires you to list this
-    tool (Claude Code, model as displayed: Opus 5.5) and save this conversation
-    in ai_history/.
-  - New warning on npm install: npm says esbuild's install script wasn't
-    approved. Building and the tests work regardless.
-
 > <ide_opened_file>The user opened the file c:\Users\cm383\Desktop\IMC
-  Takehome\01_Candidate\etl\validate.py in the IDE. This may or may not be
+  Takehome\01_Candidate\etl\config.py in the IDE. This may or may not be
   related to the current task.</ide_opened_file>
 
-> On the React front end can you also please add in filters which would Let me
-  breakdown charts by regions
+> Hi Claude, If i want to export the source code and dependency files how would
+  I do that for this project
 
-● I'll add two controls:
-  - Region filter: pick any combination of regions instead of one at a time.
-  - "Split by region" toggle: every chart breaks down by region, and each region
-    keeps the same colour throughout the page.
+  Ran 1 shell command (ctrl+o to expand)
 
-  Let me re-read the current files first.
+● Your .gitignore already separates source from generated files, so the simplest
+  way is to let git build the zip. git archive packages only tracked files.
+  That means the venv, node_modules, output/, the raw CSVs and the caches are
+  all left out.
+
+  Your dependency files are already tracked, so they'll be in the zip:
+  - Python: requirements.txt (and ruff.toml)
+  - Dashboard: dashboard/package.json and dashboard/package-lock.json
+
+  Step 1: commit your pending changes. git archive exports the last commit, not
+  your working folder. Right now AI_USAGE.md and ETL.ipynb have uncommitted
+  changes, so the zip would contain their old versions.
+  git add AI_USAGE.md ETL.ipynb
+  git commit -m "Update AI usage notes and ETL notebook"
+
+  Step 2: create the zip:
+  git archive --format=zip --prefix=01_Candidate/ -o ..\01_Candidate_source.zip
+  HEAD
+  This puts 01_Candidate_source.zip one folder up, with everything inside a
+  01_Candidate/ folder.
+
+  Things to check:
+  - The untracked transcript (2026-12-19-...-design-a-python-etl-wi.md) won't be
+    included unless you git add it first. Add it if you want it as evidence for
+    AI_USAGE.md.
+  - The assignment PDF (IMC_BI_Analyst_Assignment.pdf) is tracked, so it will be
+    in the zip. If you don't want to send it back, add -- and then . and
+    :!IMC_BI_Analyst_Assignment.pdf to the end of the archive command.
+  - Exact Python versions: if requirements.txt only lists package names, the
+    reviewer may get different versions than you. To record your exact versions,
+    run .venv\Scripts\pip freeze > requirements.lock.txt, then commit that file
+    before archiving.
+  - Run it fresh: unzip the file somewhere else and follow your README from
+    scratch (pip install -r requirements.txt, python -m etl, npm ci then npm run
+    dev in dashboard/). This proves nothing is missing.
+
+  I can run the commit and the export for you if you like. Tell me whether to
+  include the transcript and the PDF.
+
+> What If I just want to export the files locally rather than from github
+
+● git archive already works locally. It reads from the .git folder on your
+  computer, doesn't contact GitHub, and doesn't need a push. Its catch is that
+  it exports your last commit, which is why I suggested committing first.
+
+  If you'd rather zip the files exactly as they are in your folder now,
+  uncommitted changes included and nothing committed, run this from the project
+  folder:
+
+  git ls-files --cached --others --exclude-standard > ..\filelist.txt
+  tar -a -c -f ..\01_Candidate_source.zip -T ..\filelist.txt
+  Remove-Item ..\filelist.txt
+
+  - Line 1 lists every file that isn't excluded by .gitignore. That covers
+    tracked files, including your current edits to AI_USAGE.md and ETL.ipynb,
+    plus new files like the transcript. The venv, node_modules, output/, the
+    CSVs and the caches are skipped.
+  - Line 2 zips those files with their folder structure intact. The tar used
+    here comes with Windows, and -a makes it write a .zip because of the file
+    extension.
+  - Line 3 deletes the temporary file list.
+
+  The zip ends up one folder above the project, at 01_Candidate_source.zip. It
+  will also include the assignment PDF and the transcript. To leave one out,
+  delete its line from filelist.txt before running the tar command.
+
+  You could also do it by hand: copy the folder in File Explorer and delete
+  .venv, .pytest_cache, .ruff_cache, output, dashboard\node_modules and
+  CombinedAccountMaster.csv before zipping. That's easy to get wrong, though,
+  and the commands above use your .gitignore to decide what to leave out.
+
+> I want to remove the takehojme assignment pdf first from the tracked files
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The assignment PDF is no longer tracked by git, but it's still in your project
+  folder. I also added it to .gitignore so it won't get added back by accident.
+  The export command from before no longer picks it up; I checked and the file
+  list it builds has no PDF in it.
+
+  I haven't committed this. Until you do, the removal is only staged. When you
+  commit it, the PDF disappears from the repo's history from that commit onward,
+  but it's still in older commits. That only matters if you share the repo
+  itself rather than the zip.
+
+  You can run the export now. Do you want me to commit the removal and the
+  .gitignore change?
+
+> <ide_selection>The user selected the lines 2599 to 2599 from
+  c:\Users\cm383\Desktop\IMC Takehome\01_Candidate\2026-12-19-212501-hi-claude-
+  can-you-help-me-design-a-python-etl-wi.md:
+  t message.
+
+  This may or may not be related to the current task.</ide_selection>
+
+> I ran the powershell to add it to git ignore already
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Your run and mine both added the same lines, so the entry appears twice. I'll
+  remove the extra copy.
 
   Read 1 file (ctrl+o to expand)
 
-● I'm extending the metrics layer to accept multiple regions while keeping
-  single-region calls working, then adding region-split helpers and a check that
-  the regional parts sum to the total. · summary
+● Update(.gitignore)
+  ⎿  Removed 3 lines
+      27 
+      28  # assignment brief (not part of the submission)
+      29  IMC_BI_Analyst_Assignment.pdf
+      30 -                                                               
+      31 -# assignment brief (not part of the submission)                
+      32 -IMC_BI_Analyst_Assignment.pdf                                  
+
+> can you check it please
 
   Ran 1 shell command (ctrl+o to expand)
 
-● Update(dashboard\src\data\metrics.js)
-  ⎿  Added 30 lines, removed 1 line
-      33    return { cur, py, label, pyLabel, hasPy: py.length === cur.le
-          ngth && py.length > 0 };
-      34  }
-      35 
-      36 -const inRegion = (region) => (r) => region === ALL || r.region 
-         -=== region;                                                    
-      36 +/**                                                            
-      37 + * A region selection is ALL, a single region name, or an array
-         + of region names.                                              
-      38 + * Every function below accepts any of the three.              
-      39 + */                                                            
-      40 +export function inRegion(region) {                             
-      41 +  if (region === ALL) return () => true;                       
-      42 +  if (Array.isArray(region)) {                                 
-      43 +    const set = new Set(region);                               
-      44 +    return (r) => set.has(r.region);                           
-      45 +  }                                                            
-      46 +  return (r) => r.region === region;                           
-      47 +}                                                              
-      48 
-      49 +/** Turn the UI's list of ticked regions into a selection (ALL 
-         +when every region is ticked). */                               
-      50 +export function toSelection(selected, allRegions) {            
-      51 +  return selected.length === allRegions.length ? ALL : [...sele
-         +cted];                                                         
-      52 +}                                                              
-      53 +                                                               
-      54 +export function selectionLabel(sel) {                          
-      55 +  if (sel === ALL) return ALL;                                 
-      56 +  const list = Array.isArray(sel) ? sel : [sel];               
-      57 +  return list.length <= 3 ? list.join(", ") : `${list.length} r
-         +egions`;                                                       
-      58 +}                                                              
-      59 +                                                               
-      60 +/** Regions covered by a selection, in a stable order. */      
-      61 +export function regionsOf(sel, allRegions) {                   
-      62 +  if (sel === ALL) return allRegions;                          
-      63 +  const list = Array.isArray(sel) ? sel : [sel];               
-      64 +  return allRegions.filter((r) => list.includes(r));           
-      65 +}                                                              
-      66 +                                                               
-      67  export function total(rows, months, field, region = ALL) {
-      68    const set = new Set(months);
-      69    return preciseSum(rows.filter((r) => set.has(r.period) && inR
-          egion(region)(r)).map((r) => r[field]));
+● I checked it, and the PDF is set up correctly:
 
-● Update(dashboard\src\data\metrics.js)
-  ⎿  Added 44 lines, removed 2 lines
-      188    }).sort((a, b) => b.variance - a.variance);
-      189  }
-      190 
-      191 +/** Open order amount by order month; each row also carries on
-          +e field per region (for the split view). */                   
-      192  export function openOrderBook(data, region) {
-      193    const rows = data.region_month.filter((r) => inRegion(region
-           )(r) && r.open_lines > 0);
-      194    const byPeriod = new Map();
-      194 -  rows.forEach((r) => byPeriod.set(r.period, (byPeriod.get(r.p
-          -eriod) || 0) + r.open_orders));                               
-      195 -  return [...byPeriod].map(([period, amount]) => ({ period, am
-          -ount })).sort((a, b) => a.period.localeCompare(b.period));    
-      195 +  rows.forEach((r) => {                                       
-      196 +    const o = byPeriod.get(r.period) || { period: r.period, am
-          +ount: 0 };                                                    
-      197 +    o.amount += r.open_orders;                                
-      198 +    o[r.region] = (o[r.region] || 0) + r.open_orders;         
-      199 +    byPeriod.set(r.period, o);                                
-      200 +  });                                                         
-      201 +  return [...byPeriod.values()].sort((a, b) => a.period.locale
-          +Compare(b.period));                                           
-      202  }
-      203 
-      204 +/* -----------------------------------------------------------
-          +------- region split */                                       
-      205 +                                                              
-      206 +/** One monthly sales-vs-budget series per region (small multi
-          +ples). */                                                     
-      207 +export function trendByRegion(data, regions, calendar) {      
-      208 +  return regions.map((region) => ({ region, rows: monthlyTrend
-          +(data, region, calendar) }));                                 
-      209 +}                                                             
-      210 +                                                              
-      211  /**
-      212 + * compareBy for the whole selection, plus each member's chang
-          +e and sales split by region                                   
-      213 + * as fields `<region>` (change) and `sales:<region>` (sales) 
-          +for stacked charts.                                           
-      214 + */                                                           
-      215 +export function compareBySplit(rows, win, keyFn, regions, extr
-          +a) {                                                          
-      216 +  const total = compareBy(rows, win, keyFn, regions, extra);  
-      217 +  const byKey = new Map(total.map((r) => [r.key, { ...r }])); 
-      218 +  for (const region of regions) {                             
-      219 +    for (const r of compareBy(rows, win, keyFn, region, extra)
-          +) {                                                           
-      220 +      const o = byKey.get(r.key);                             
-      221 +      o[region] = r.change;                                   
-      222 +      o[`sales:${region}`] = r.sales;                         
-      223 +    }                                                         
-      224 +  }                                                           
-      225 +  return [...byKey.values()];                                 
-      226 +}                                                             
-      227 +                                                              
-      228 +/** Expense group actuals split by region. */                 
-      229 +export function expenseByGroupSplit(data, win, regions) {     
-      230 +  const total = expenseByGroup(data, win, regions);           
-      231 +  return total.map((g) => {                                   
-      232 +    const o = { ...g };                                       
-      233 +    for (const region of regions) {                           
-      234 +      o[region] = expenseByGroup(data, win, region).find((x) =
-          +> x.group === g.group)?.actual ?? 0;                          
-      235 +    }                                                         
-      236 +    return o;                                                 
-      237 +  });                                                         
-      238 +}                                                             
-      239 +                                                              
-      240 +/**                                                           
-      241   * View-level reconciliation (front-end DQ check, run on every
-            filter change):
-      242   * the KPI tiles and every breakdown panel must show the same
-           totals.
-      243   */
+  - The duplicate is gone. Your command and mine had both added the same two
+    lines, so the entry appeared twice. I deleted the extra copy, and .gitignore
+    (.gitignore#L28-L29) now lists the PDF once.
+  - Git is ignoring it. git check-ignore confirms that line 29 of .gitignore is
+    the rule excluding IMC_BI_Analyst_Assignment.pdf.
+  - Git has stopped tracking it. git status shows the removal staged (D), and
+    the file is still in your folder.
+  - It won't be in the export. The file list the zip command builds contains no
+    PDF.
 
-● Update(dashboard\src\data\metrics.js)
-  ⎿  Added 7 lines, removed 1 line
-      254      ["Channel breakdown sales = KPI sales", total(data.channel
-           _month, months, "sales", region), sales, tolFor(nRows(data.cha
-           nnel_month))],
-      255      ["Customer breakdown sales = KPI sales", total(data.custom
-           er_month, months, "sales", region), sales, tolFor(nRows(data.c
-           ustomer_month))],
-      256      ["Product breakdown margin = KPI margin", total(data.produ
-           ct_month, months, "margin", region), margin, tolFor(nRows(data
-           .product_month))],
-      257 -    ["Region table sales = KPI sales", preciseSum(regionTable(
-          -data, win).filter((r) => region === ALL || r.region === region
-          -).map((r) => r.sales)), sales, tol],                          
-      257 +    ["Region table sales = KPI sales", preciseSum(regionTable(
-          +data, win).filter(inRegion(region)).map((r) => r.sales)), sale
-          +s, tol],                                                      
-      258    ];
-      259 +  // The region split must add back to the total for the selec
-          +tion (no region lost or counted twice).                       
-      260 +  const regions = [...new Set(data.region_month.filter(inRegio
-          +n(region)).map((r) => r.region))];                            
-      261 +  checks.push(["Region split of sales adds up to KPI sales", p
-          +reciseSum(regions.map((r) => total(data.region_month, months, 
-          +"sales", r))), sales, tol]);                                  
-      262 +  checks.push(["Region split of opex adds up to KPI opex", pre
-          +ciseSum(regions.map((r) => total(data.expense_month, months, "
-          +actual", r))), opex, tol]);                                   
-      263 +  checks.push(["Region split of product sales adds up to KPI s
-          +ales",                                                        
-      264 +    preciseSum(regions.map((r) => total(data.product_month, mo
-          +nths, "sales", r))), sales, tolFor(nRows(data.product_month))]
-          +);                                                            
-      265    if (region === ALL) {
-      266      checks.push(["Expense account detail = KPI opex", total(da
-           ta.expense_account_month, months, "actual", ALL), opex, tolFor
-           (nRows(data.expense_account_month))]);
-      267    }
+  Both the PDF removal and the .gitignore change are still uncommitted. You can
+  run the export now, since it uses your folder as it is.
+
+> run the export to zip
 
   Ran 1 shell command (ctrl+o to expand)
 
-● Now the region colours. Each region gets a fixed slot from the validated
-  categorical palette, in a fixed order, so a region keeps its colour whatever
-  else is selected:
-
-● Update(dashboard\src\theme.js)
-  ⎿  Added 19 lines
-      22    },
-      23  };
-      24 
-      25 +// Categorical slots in the validated order (adjacent pairs pas
-         +s CVD checks in both modes).                                   
-      26 +const CATEGORICAL = {                                          
-      27 +  light: ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac"
-         +, "#008a17", "#6a4ce2", "#ec4647"],                            
-      28 +  dark: ["#338ced", "#e76624", "#00a888", "#d28e05", "#e24d8b",
-         + "#0aac23", "#9887ef", "#eb6263"],                             
-      29 +};                                                             
-      30 +// Text that sits inside a filled categorical mark: near-black 
-         +on yellow, white elsewhere.                                    
-      31 +const ON_FILL = ["#ffffff", "#ffffff", "#ffffff", "#0b0b0b", "#
-         +ffffff", "#ffffff", "#ffffff", "#ffffff"];                     
-      32 +                                                               
-      33 +/**                                                            
-      34 + * Colour follows the region, never its rank or the current fil
-         +ter: the full region list                                      
-      35 + * is sorted once and each region keeps its slot whatever is se
-         +lected.                                                        
-      36 + */                                                            
-      37 +export function regionColors(t, allRegions) {                  
-      38 +  const slots = t === THEMES.dark ? CATEGORICAL.dark : CATEGORI
-         +CAL.light;                                                     
-      39 +  const sorted = [...allRegions].sort();                       
-      40 +  if (sorted.length > slots.length) throw new Error("More regio
-         +ns than categorical slots: fold into 'Other'");                
-      41 +  return Object.fromEntries(sorted.map((r, i) => [r, { color: s
-         +lots[i], onFill: ON_FILL[i] }]));                              
-      42 +}                                                              
-      43 +                                                               
-      44  export function useTheme() {
-      45    const q = typeof window !== "undefined" ? window.matchMedia("
-          (prefers-color-scheme: dark)") : null;
-      46    const [dark, setDark] = useState(q ? q.matches : false);
-
-  Ran 1 shell command (ctrl+o to expand)
-
-● The palette passes validation in light and dark modes, though four light-mode
-  colours fall below 3:1 contrast, so every split chart will carry a legend,
-  tooltips and a table view. I'm moving on to the chart components next.
-  · summary
-
-● Update(dashboard\src\components\charts.jsx)
-  ⎿  Added 77 lines, removed 1 line
-       58 
-       59  /* -----------------------------------------------------------
-           ----- diverging change bars */
-       60 
-       61 -export function ChangeBars({ t, rows, title, subtitle, nameLab
-          -el, height }) {                                               
-       61 +/** Legend for the region split: swatch beside text, text stay
-          +s in text ink. */                                             
-       62 +export function RegionLegend({ regions, colors }) {           
-       63 +  return (                                                    
-       64 +    <p className="legend-note">                               
-       65 +      {regions.map((r) => (                                   
-       66 +        <span key={r} className="legend-item"><span className=
-          +"sw" style={{ background: colors[r].color }} />{r}</span>     
-       67 +      ))}                                                     
-       68 +    </p>                                                      
-       69 +  );                                                          
-       70 +}                                                             
-       71 +                                                              
-       72 +/** One small chart per region. Each panel has its own y-scale
-          + because regions differ ~200x in size. */                     
-       73 +export function TrendSmallMultiples({ t, series, win, colors, 
-          +title, subtitle }) {                                          
-       74    const [showTable, setShowTable] = useState(false);
-       75 +  return (                                                    
-       76 +    <Card title={title} subtitle={subtitle} aside={<TableToggl
-          +e showTable={showTable} setShowTable={setShowTable} />}>      
-       77 +      {showTable ? (                                          
-       78 +        <div className="table-scroll">                        
-       79 +          <table className="tbl tbl-tight">                   
-       80 +            <thead><tr><th>Month</th>{series.map((s) => <th ke
-          +y={s.region} className="num" colSpan={2}>{s.region}</th>)}</tr
-          +>                                                             
-       81 +              <tr><th />{series.map((s) => <React.Fragment key
-          +={s.region}><th className="num">Actual</th><th className="num"
-          +>Budget</th></React.Fragment>)}</tr></thead>                  
-       82 +            <tbody>                                           
-       83 +              {series[0]?.rows.map((row, i) => (              
-       84 +                <tr key={row.period}><td>{row.period}</td>    
-       85 +                  {series.map((s) => (                        
-       86 +                    <React.Fragment key={s.region}>           
-       87 +                      <td className="num">{s.rows[i].actual ==
-          += null ? "–" : money(s.rows[i].actual)}</td>                  
-       88 +                      <td className="num">{money(s.rows[i].bud
-          +get)}</td>                                                    
-       89 +                    </React.Fragment>                         
-       90 +                  ))}                                         
-       91 +                </tr>                                         
-       92 +              ))}                                             
-       93 +            </tbody>                                          
-       94 +          </table>                                            
-       95 +        </div>                                                
-       96 +      ) : (                                                   
-       97 +        <div className="multiples">                           
-       98 +          {series.map(({ region, rows }) => {                 
-       99 +            const first = rows.find((r) => r.period === win.cu
-          +r[0])?.label;                                                 
-      100 +            const last = rows.find((r) => r.period === win.cur
-          +.at(-1))?.label;                                              
-      101 +            const inWin = rows.filter((r) => win.cur.includes(
-          +r.period));                                                   
-      102 +            const act = inWin.reduce((s, r) => s + (r.actual ?
-          +? 0), 0);                                                     
-      103 +            const bud = inWin.reduce((s, r) => s + r.budget, 0
-          +);                                                            
-      104 +            return (                                          
-      105 +              <div key={region} className="multiple">         
-      106 +                <div className="multiple-head">               
-      107 +                  <span><span className="sw" style={{ backgrou
-          +nd: colors[region].color }} /><b>{region}</b></span>          
-      108 +                  <span className="muted small">{money(act)} ·
-          + {pct(bud ? act / bud - 1 : null)} vs budget</span>           
-      109 +                </div>                                        
-      110 +                <ResponsiveContainer width="100%" height={150}
-          +>                                                             
-      111 +                  <LineChart data={rows} margin={{ top: 6, rig
-          +ht: 8, left: 0, bottom: 0 }}>                                 
-      112 +                    <CartesianGrid stroke={t.grid} vertical={f
-          +alse} />                                                      
-      113 +                    {first && last && <ReferenceArea x1={first
-          +} x2={last} fill={t.wash} stroke="none" />}                   
-      114 +                    <XAxis dataKey="label" {...axisProps(t)} i
-          +nterval={11} tick={{ fill: t.ink2, fontSize: 10 }} />         
-      115 +                    <YAxis {...axisProps(t)} tickFormatter={(v
-          +) => money(v, 1)} axisLine={false} width={46} tick={{ fill: t.
-          +ink2, fontSize: 10 }} tickCount={3} />                        
-      116 +                    <Tooltip cursor={{ stroke: t.axis }} conte
-          +nt={<ChartTooltip rows={(p) => [                              
-      117 +                      [`${region}, ${p.label}`, ""],          
-      118 +                      ["Actual", p.actual === null ? "no actua
-          +ls" : money(p.actual), colors[region].color],                 
-      119 +                      ["Budget", money(p.budget), t.ink2],    
-      120 +                    ]} />} />                                 
-      121 +                    <Line dataKey="budget" stroke={t.ink2} str
-          +okeWidth={1.5} strokeDasharray="6 4" dot={false} isAnimationAc
-          +tive={false} />                                               
-      122 +                    <Line dataKey="actual" stroke={colors[regi
-          +on].color} strokeWidth={2} dot={false} connectNulls={false} is
-          +AnimationActive={false}                                       
-      123 +                      activeDot={{ r: 4, stroke: t.surface, st
-          +rokeWidth: 2 }} />                                            
-      124 +                  </LineChart>                                
-      125 +                </ResponsiveContainer>                        
-      126 +              </div>                                          
-      127 +            );                                                
-      128 +          })}                                                 
-      129 +        </div>                                                
-      130 +      )}                                                      
-      131 +      <p className="legend-note"><span className="line-key" st
-          +yle={{ background: t.ink2 }} />Budget (dashed) · coloured line
-          + = actual sales · each panel has its own scale</p>            
-      132 +    </Card>                                                   
-      133 +  );                                                          
-      134 +}                                                             
-      135 +                                                              
-      136 +export function ChangeBars({ t, rows, title, subtitle, nameLab
-          +el, height, split, colors }) {                                
-      137 +  const [showTable, setShowTable] = useState(false);          
-      138    const data = [...rows].sort((a, b) => b.change - a.change);
-      139 +  if (split) return <ChangeBarsSplit {...{ t, data, title, sub
-          +title, nameLabel, height, split, colors, showTable, setShowTab
-          +le }} />;                                                     
-      140    return (
-      141      <Card title={title} subtitle={subtitle} aside={<TableToggl
-           e showTable={showTable} setShowTable={setShowTable} />}>
-      142        {showTable ? (
-
-● Update(dashboard\src\components\charts.jsx)
-  ⎿  Added 91 lines
-      177    );
-      178  }
-      179 
-      180 +/** Each product's change vs prior year, stacked by the region
-          +s that drove it (growth right, decline left). */              
-      181 +function ChangeBarsSplit({ t, data, title, subtitle, nameLabel
-          +, height, split, colors, showTable, setShowTable }) {         
-      182 +  return (                                                    
-      183 +    <Card title={title} subtitle={subtitle} aside={<TableToggl
-          +e showTable={showTable} setShowTable={setShowTable} />}>      
-      184 +      {showTable ? (                                          
-      185 +        <div className="table-scroll">                        
-      186 +          <table className="tbl tbl-tight">                   
-      187 +            <thead><tr><th>{nameLabel}</th>{split.map((r) => <
-          +th key={r} className="num">{r}</th>)}<th className="num">Total
-          + change</th></tr></thead>                                     
-      188 +            <tbody>{data.map((row) => (                       
-      189 +              <tr key={row.key}><td>{row.key}</td>{split.map((
-          +r) => <td key={r} className="num">{money(row[r] ?? 0)}</td>)} 
-      190 +                <td className="num"><b>{money(row.change)}</b>
-          +</td></tr>                                                    
-      191 +            ))}</tbody>                                       
-      192 +          </table>                                            
-      193 +        </div>                                                
-      194 +      ) : (                                                   
-      195 +        <ResponsiveContainer width="100%" height={height || Ma
-          +th.max(220, data.length * 26 + 40)}>                          
-      196 +          <BarChart data={data} layout="vertical" stackOffset=
-          +"sign" margin={{ top: 4, right: 24, left: 8, bottom: 4 }} barC
-          +ategoryGap={4}>                                               
-      197 +            <CartesianGrid stroke={t.grid} horizontal={false} 
-          +/>                                                            
-      198 +            <XAxis type="number" {...axisProps(t)} tickFormatt
-          +er={(v) => money(v, 1)} />                                    
-      199 +            <YAxis type="category" dataKey="key" {...axisProps
-          +(t)} width={150} axisLine={false} interval={0} />             
-      200 +            <ReferenceLine x={0} stroke={t.axis} />           
-      201 +            <Tooltip cursor={{ fill: t.wash }} content={<Chart
-          +Tooltip rows={(p) => [                                        
-      202 +              [`${p.key}: ${money(p.change)} (${pct(p.changePc
-          +t)})`, ""],                                                   
-      203 +              ...split.filter((r) => Math.abs(p[r] ?? 0) >= 0.
-          +5).map((r) => [r, money(p[r]), colors[r].color]),             
-      204 +            ]} />} />                                         
-      205 +            {split.map((r) => (                               
-      206 +              <Bar key={r} dataKey={r} name={r} stackId="s" fi
-          +ll={colors[r].color} stroke={t.surface} strokeWidth={1}       
-      207 +                maxBarSize={18} isAnimationActive={false} />  
-      208 +            ))}                                               
-      209 +          </BarChart>                                         
-      210 +        </ResponsiveContainer>                                
-      211 +      )}                                                      
-      212 +      <RegionLegend regions={split} colors={colors} />        
-      213 +    </Card>                                                   
-      214 +  );                                                          
-      215 +}                                                             
-      216 +                                                              
-      217 +/** Columns stacked by region (open order book). */           
-      218 +export function StackedColumns({ t, rows, x, split, colors, he
-          +ight = 200, tooltipTitle }) {                                 
-      219 +  const [showTable, setShowTable] = useState(false);          
-      220 +  return (                                                    
-      221 +    <>                                                        
-      222 +      <div className="right"><TableToggle showTable={showTable
-          +} setShowTable={setShowTable} /></div>                        
-      223 +      {showTable ? (                                          
-      224 +        <div className="table-scroll">                        
-      225 +          <table className="tbl tbl-tight">                   
-      226 +            <thead><tr><th>{x}</th>{split.map((r) => <th key={
-          +r} className="num">{r}</th>)}<th className="num">Total</th></t
-          +r></thead>                                                    
-      227 +            <tbody>{rows.map((row) => (                       
-      228 +              <tr key={row[x]}><td>{row[x]}</td>{split.map((r)
-          + => <td key={r} className="num">{full(row[r] ?? 0)}</td>)}<td 
-          +className="num"><b>{full(row.amount)}</b></td></tr>           
-      229 +            ))}</tbody>                                       
-      230 +          </table>                                            
-      231 +        </div>                                                
-      232 +      ) : (                                                   
-      233 +        <ResponsiveContainer width="100%" height={height}>    
-      234 +          <BarChart data={rows} margin={{ top: 18, right: 8, l
-          +eft: 0, bottom: 0 }} barCategoryGap={2}>                      
-      235 +            <CartesianGrid stroke={t.grid} vertical={false} />
-      236 +            <XAxis dataKey={x} {...axisProps(t)} interval={0} 
-          +fontSize={11} />                                              
-      237 +            <YAxis {...axisProps(t)} tickFormatter={(v) => mon
-          +ey(v, 1)} axisLine={false} width={52} domain={[0, "auto"]} all
-          +owDataOverflow />                                             
-      238 +            <Tooltip cursor={{ fill: t.wash }} content={<Chart
-          +Tooltip rows={(p) => [                                        
-      239 +              [`${tooltipTitle} ${p[x]}: ${money(p.amount)}`, 
-          +""],                                                          
-      240 +              ...split.filter((r) => Math.abs(p[r] ?? 0) >= 0.
-          +5).map((r) => [r, money(p[r]), colors[r].color]),             
-      241 +            ]} />} />                                         
-      242 +            {split.map((r) => (                               
-      243 +              <Bar key={r} dataKey={r} name={r} stackId="s" fi
-          +ll={colors[r].color} stroke={t.surface} strokeWidth={1}       
-      244 +                maxBarSize={24} isAnimationActive={false} />  
-      245 +            ))}                                               
-      246 +          </BarChart>                                         
-      247 +        </ResponsiveContainer>                                
-      248 +      )}                                                      
-      249 +      <RegionLegend regions={split} colors={colors} />        
-      250 +    </>                                                       
-      251 +  );                                                          
-      252 +}                                                             
-      253 +                                                              
-      254 +/** Thin segmented bar for table cells: one row's total split 
-          +by region (hover a part for its value). */                    
-      255 +export function InlineStack({ row, split, colors, max, field =
-          + (r) => r }) {                                                
-      256 +  const totalWidth = max > 0 ? Math.max(0, Math.min(1, split.r
-          +educe((s, r) => s + Math.max(0, row[field(r)] ?? 0), 0) / max)
-          +) : 0;                                                        
-      257 +  const sum = split.reduce((s, r) => s + Math.max(0, row[field
-          +(r)] ?? 0), 0);                                               
-      258 +  return (                                                    
-      259 +    <span className="inline-stack" role="img"                 
-      260 +      aria-label={split.map((r) => `${r} ${money(row[field(r)]
-          + ?? 0)}`).join(", ")}>                                        
-      261 +      <span className="inline-stack-fill" style={{ width: `${t
-          +otalWidth * 100}%` }}>                                        
-      262 +        {split.map((r) => {                                   
-      263 +          const v = Math.max(0, row[field(r)] ?? 0);          
-      264 +          return v > 0 ? <span key={r} style={{ flexGrow: v / 
-          +sum, background: colors[r].color }} title={`${r}: ${full(v)}`}
-          + /> : null;                                                   
-      265 +        })}                                                   
-      266 +      </span>                                                 
-      267 +    </span>                                                   
-      268 +  );                                                          
-      269 +}                                                             
-      270 +                                                              
-      271  /* -----------------------------------------------------------
-           ----- simple column chart */
-      272 
-      273  export function Columns({ t, rows, x, y, color, height = 200, 
-           yFormat = money, tooltipRows, labelFormat }) {
-
-  Ran 1 shell command (ctrl+o to expand)
-
-● Now wiring it into App.jsx. First the imports and state:
-
-● Update(dashboard\src\App.jsx)
-  ⎿  Added 7 lines, removed 4 lines
-       1  import React, { useEffect, useMemo, useState } from "react";
-       2  import { loadVerifiedData } from "./data/integrity.js";
-       3  import {
-       4 -  ALL, actualPeriods, comparisonWindow, compareBy, expenseAccou
-         -nts, expenseByGroup, kpis,                                     
-       5 -  latestActualPeriod, monthlyTrend, openOrderBook, reconcileVie
-         -w, regionTable, pct as change,                                 
-       4 +  ALL, actualPeriods, comparisonWindow, compareBy, compareBySpl
-         +it, expenseAccounts, expenseByGroupSplit, inRegion, kpis,      
-       5 +  latestActualPeriod, monthlyTrend, openOrderBook, reconcileVie
-         +w, regionTable, regionsOf, selectionLabel, toSelection,        
-       6 +  trendByRegion, pct as change,                                
-       7  } from "./data/metrics.js";
-       8  import { money, pct, pp, full, status } from "./format.js";
-       8 -import { useTheme } from "./theme.js";                         
-       9 +import { regionColors, useTheme } from "./theme.js";           
-      10  import { Card, Delta, InlineBar, StatTile, StatusChip } from ".
-          /components/ui.jsx";
-      10 -import { ChangeBars, Columns, SegmentedBar, TrendChart } from "
-         -./components/charts.jsx";                                      
-      11 +import {                                                       
-      12 +  ChangeBars, Columns, InlineStack, RegionLegend, SegmentedBar,
-         + StackedColumns, TrendChart, TrendSmallMultiples,              
-      13 +} from "./components/charts.jsx";                              
-      14  import { DataQualityPanel, IntegrityFailure } from "./component
-          s/DataQuality.jsx";
-      15 
-      16  export default function App() {
-● Update(dashboard\src\App.jsx)
-  ⎿  Added 10 lines, removed 1 line
-      32    const months = useMemo(() => actualPeriods(calendar, data.reg
-          ion_month), [data]);
-      33    const [period, setPeriod] = useState(() => latestActualPeriod
-          (calendar, data.region_month));
-      34    const [mode, setMode] = useState("ytd");
-      35 -  const [region, setRegion] = useState(ALL);                   
-      35    const regions = useMemo(() => [...new Set(data.region_month.m
-          ap((r) => r.region))].sort(), [data]);
-      36 +  const [picked, setPicked] = useState(regions);   // ticked re
-         +gions in the filter bar                                        
-      37 +  const [split, setSplit] = useState(false);       // break cha
-         +rts down by region                                             
-      38 +  const region = useMemo(() => toSelection(picked, regions), [p
-         +icked, regions]);                                              
-      39 +  const label = selectionLabel(region);                        
-      40 +  const splitRegions = useMemo(() => regionsOf(region, regions)
-         +, [region, regions]);                                          
-      41 +  const colors = useMemo(() => regionColors(t, regions), [t, re
-         +gions]);                                                       
-      42 
-      43 +  const toggleRegion = (r) =>                                  
-      44 +    setPicked((p) => (p.includes(r) ? (p.length > 1 ? p.filter(
-         +(x) => x !== r) : p) : regions.filter((x) => x === r || p.inclu
-         +des(x))));                                                     
-      45 +  const onlyRegion = (r) => setPicked((p) => (p.length === 1 &&
-         + p[0] === r ? regions : [r]));                                 
-      46 +                                                               
-      47    const win = useMemo(() => comparisonWindow(calendar, period,
-          mode), [calendar, period, mode]);
-      48    const viewChecks = useMemo(() => reconcileView(data, win, reg
-          ion), [data, win, region]);
-      49    const viewFailures = viewChecks.filter((c) => c.status === "F
-          AIL");
-
-● Update(dashboard\src\App.jsx)
-  ⎿  Added 6 lines, removed 3 lines
-      51    const k = useMemo(() => kpis(data, win, region), [data, win,
-          region]);
-      52    const trend = useMemo(() => monthlyTrend(data, region, calend
-          ar), [data, region, calendar]);
-      53    const regionsTbl = useMemo(() => regionTable(data, win), [dat
-          a, win]);
-      54 -  const products = useMemo(() => compareBy(data.product_month, 
-         -win, (r) => r.product_group, region), [data, win, region]);    
-      55 -  const channels = useMemo(() => compareBy(data.channel_month, 
-         -win, (r) => `${r.segment_group}|${r.segment}`, region), [data, 
-         -win, region]);                                                 
-      54 +  const trendSplit = useMemo(() => (split ? trendByRegion(data,
-         + splitRegions, calendar) : null), [split, data, splitRegions, c
-         +alendar]);                                                     
-      55 +  // compareBySplit returns the same totals as compareBy plus p
-         +er-region fields, so one call serves both views.               
-      56 +  const products = useMemo(() => compareBySplit(data.product_mo
-         +nth, win, (r) => r.product_group, splitRegions), [data, win, sp
-         +litRegions]);                                                  
-      57 +  const channels = useMemo(() => compareBySplit(data.channel_mo
-         +nth, win, (r) => `${r.segment_group}|${r.segment}`, splitRegion
-         +s), [data, win, splitRegions]);                                
-      58    const custDim = useMemo(() => new Map(data.customers.map((c)
-          => [c.customer_id, c])), [data]);
-      59    const customers = useMemo(() => compareBy(data.customer_month
-          , win, (r) => r.customer_id, region), [data, win, region]);
-      58 -  const opexGroups = useMemo(() => expenseByGroup(data, win, re
-         -gion), [data, win, region]);                                   
-      60 +  const custRegion = useMemo(() => primaryRegion(data.customer_
-         +month, win, region), [data, win, region]);                     
-      61 +  const opexGroups = useMemo(() => expenseByGroupSplit(data, wi
-         +n, splitRegions), [data, win, splitRegions]);                  
-      62    const opexAccounts = useMemo(() => expenseAccounts(data, win)
-          , [data, win]);
-      63    const openBook = useMemo(() => openOrderBook(data, region), [
-          data, region]);
-      64 
-
-● Update(dashboard\src\App.jsx)
-  ⎿  Added 18 lines
-      347    );
-      348  }
-      349 
-      350 +/** Region with the most sales for each customer in the window
-          + (customers sit in one region per year). */                   
-      351 +function primaryRegion(rows, win, region) {                   
-      352 +  const set = new Set(win.cur);                               
-      353 +  const keep = inRegion(region);                              
-      354 +  const best = new Map();                                     
-      355 +  for (const r of rows) {                                     
-      356 +    if (!set.has(r.period) || !keep(r)) continue;             
-      357 +    const k = `${r.customer_id}|${r.region}`;                 
-      358 +    best.set(k, (best.get(k) || 0) + r.sales);                
-      359 +  }                                                           
-      360 +  const out = new Map();                                      
-      361 +  for (const [k, v] of best) {                                
-      362 +    const [id, reg] = k.split("|");                           
-      363 +    if (!out.has(id) || v > out.get(id).v) out.set(id, { reg, 
-          +v });                                                         
-      364 +  }                                                           
-      365 +  return new Map([...out].map(([id, o]) => [id, o.reg]));     
-      366 +}                                                             
-      367 +                                                              
-      368  function groupTurnBands(inv) {
-      369    const bands = [["Under 3", 0, 3], ["3–6", 3, 6], ["6–12", 6,
-            12], ["12–24", 12, 24], ["24–48", 24, 48], ["48+", 48, Infini
-           ty]];
-      370    const out = bands.map(([band]) => ({ band, stock_value: 0, i
-           tems: 0 }));
-
-● Now the filter bar and the region-dependent text:
-
-● Update(dashboard\src\App.jsx)
-  ⎿  Added 1 line, removed 1 line
-      106          <div>
-      107            <h1>Business performance</h1>
-      108            <p className="sub">
-      109 -            {win.label} vs budget and vs {win.hasPy ? win.pyLa
-          -bel : "prior year (not available)"} · {region}                
-      109 +            {win.label} vs budget and vs {win.hasPy ? win.pyLa
-          +bel : "prior year (not available)"} · {label}                 
-      110              {" · "}amounts in common sample currency
-      111            </p>
-      112          </div>
-
-● Update(dashboard\src\App.jsx)
-  ⎿  Added 18 lines, removed 5 lines
-      124                <button key={v} role="radio" aria-checked={mode
-           === v} className={mode === v ? "on" : ""} onClick={() => setMo
-           de(v)}>{l}</button>
-      125              ))}
-      126            </div>
-      127 -          <label>Region                                       
-      128 -            <select value={region} onChange={(e) => setRegion(
-          -e.target.value)}>                                             
-      129 -              {[ALL, ...regions].map((r) => <option key={r}>{r
-          -}</option>)}                                                  
-      130 -            </select>                                         
-      131 -          </label>                                            
-      127            <a className="dq-badge" href="#dq" title="All pipeli
-           ne and browser data-quality checks passed">
-      128              <span aria-hidden="true">✓</span> Data verified
-      129            </a>
-      130          </div>
-      131        </header>
-      132 
-      133 +      <div className="filter-bar" role="group" aria-label="Reg
-          +ion filter">                                                  
-      134 +        <span className="filter-label">Regions</span>         
-      135 +        <button className="region-chip" aria-pressed={region =
-          +== ALL} onClick={() => setPicked(regions)}>All</button>       
-      136 +        {regions.map((r) => (                                 
-      137 +          <button key={r} className="region-chip" aria-pressed
-          +={picked.includes(r)} onClick={() => toggleRegion(r)}         
-      138 +            onDoubleClick={() => onlyRegion(r)} title="Click t
-          +o include or exclude. Double-click to show only this region.">
-      139 +            <span className="tick" aria-hidden="true">{picked.
-          +includes(r) ? "✓" : ""}</span>                                
-      140 +            {split && <span className="sw" style={{ background
-          +: colors[r].color }} />}                                      
-      141 +            {r}                                               
-      142 +          </button>                                           
-      143 +        ))}                                                   
-      144 +        <span className="sep" />                              
-      145 +        <label className="switch">                            
-      146 +          <input type="checkbox" checked={split} onChange={(e)
-          + => setSplit(e.target.checked)} />                            
-      147 +          Split charts by region                              
-      148 +        </label>                                              
-      149 +      </div>                                                  
-      150 +                                                              
-      151        {period === latest && (
-      152          <p className="notice">
-      153            <b>{sel.month_label} {sel.fiscal_year}</b> is the la
-           test month with actuals in the data. The data does not confirm
-            it is a
-
-  Read 1 file, ran 1 shell command (ctrl+o to expand)
-
-● Now the trend, region table, products and channels panels:
-
-● Update(dashboard\src\App.jsx)
-  ⎿  Added 7 lines, removed 2 lines
-      188 
-      189        <div className="grid">
-      190          <div className="span-2">
-      191 -          <TrendChart t={t} rows={trend} win={win} title="Mont
-          -hly sales vs budget"                                          
-      192 -            subtitle={`${region}. Budget continues to Dec 2012
-          -; actuals end ${latest}. Shaded: selected period.`} />        
-      191 +          {split ? (                                          
-      192 +            <TrendSmallMultiples t={t} series={trendSplit} win
-          +={win} colors={colors} title="Monthly sales vs budget by regio
-          +n"                                                            
-      193 +              subtitle={`${label}. Budget continues to Dec 201
-          +2; actuals end ${latest}. Shaded: selected period.`} />       
-      194 +          ) : (                                               
-      195 +            <TrendChart t={t} rows={trend} win={win} title="Mo
-          +nthly sales vs budget"                                        
-      196 +              subtitle={`${label}. Budget continues to Dec 201
-          +2; actuals end ${latest}. Shaded: selected period.`} />       
-      197 +          )}                                                  
-      198          </div>
-      199 
-      200          <Card title="Regions: sales vs budget and prior year"
-           subtitle={`${win.label}. Sorted by budget variance, worst firs
-           t. Expenses in the source appear allocated to regions top-down
-            (every region shows the same opex variance each month), so ju
-           dge cost control at company level, not by region.`} className=
-           "span-2">
-
-● Update(dashboard\src\App.jsx)
-  ⎿  Added 3 lines, removed 2 lines
-      207                </tr></thead>
-      208                <tbody>
-      209                  {regionsTbl.map((r) => (
-      210 -                  <tr key={r.region} className={region === r.r
-          -egion ? "row-on" : ""} onClick={() => setRegion(region === r.r
-          -egion ? ALL : r.region)} style={{ cursor: "pointer" }}>       
-      211 -                    <td>{r.region}</td><td className="num">{mo
-          -ney(r.sales)}</td><td className="num">{money(r.budget)}</td>  
-      210 +                  <tr key={r.region} className={region !== ALL
-          + && picked.includes(r.region) ? "row-on" : picked.includes(r.r
-          +egion) ? "" : "row-off"}                                      
-      211 +                    onClick={() => onlyRegion(r.region)} style
-          +={{ cursor: "pointer" }}>                                     
-      212 +                    <td>{split && <span className="sw" style={
-          +{ background: colors[r.region].color }} />}{r.region}</td><td 
-          +className="num">{money(r.sales)}</td><td className="num">{mone
-          +y(r.budget)}</td>                                             
-      213                      <td className="num"><Delta value={r.salesV
-           sBudget} text={pct(r.salesVsBudget)} /></td>
-      214                      <td className="num"><Delta value={r.salesV
-           sPy} text={pct(r.salesVsPy)} /></td>
-      215                      <td className="num">{pct(r.gmPct, 1, false
-           )}</td>
-
-● Update(dashboard\src\App.jsx)
-  ⎿  Added 1 line, removed 1 line
-      222                </tbody>
-      223              </table>
-      224            </div>
-      225 -          <p className="legend-note">Click a region to filter 
-          -the whole page. Status: ✓ at or above budget · ! up to 5% belo
-          -w · ✕ more than 5% below.</p>                                 
-      225 +          <p className="legend-note">Click a region to show on
-          +ly that region (click again for all). Faded rows are outside t
-          +he region filter. Status: ✓ at or above budget · ! up to 5% be
-          +low · ✕ more than 5% below.</p>                               
-      226          </Card>
-      227 
-      228          <ChangeBars t={t} rows={products} nameLabel="Product g
-           roup" title="Product groups: sales change vs prior year"
-
-● Update(dashboard\src\App.jsx)
-  ⎿  Added 1 line
-      226          </Card>
-      227 
-      228          <ChangeBars t={t} rows={products} nameLabel="Product g
-           roup" title="Product groups: sales change vs prior year"
-      229 +          split={split ? splitRegions : null} colors={colors} 
-      230            subtitle={`${win.label} vs ${win.pyLabel}, ${label}.
-            ${split ? "Bars split by the region that drove the change." :
-            "Hover for sales and margin."}`} />
-      231 
-      232          <Card title="Channels" subtitle={`${win.label}, ${labe
-           l}${split ? ". Bars split by region." : ""}`}>
-
-● Update(dashboard\src\App.jsx)
-  ⎿  Added 5 lines, removed 1 line
-      239                    return (
-      240                      <tr key={c.key}>
-      241                        <td>{seg}<div className="muted small">{g
-           roup}</div></td>
-      242 -                      <td><div className="bar-cell"><InlineBar
-          - value={c.sales} max={maxChannel} color={t.series1} /><span>{m
-          -oney(c.sales)}</span></div></td>                              
-      242 +                      <td><div className="bar-cell">          
-      243 +                        {split                                
-      244 +                          ? <InlineStack row={c} split={splitR
-          +egions} colors={colors} max={maxChannel} field={(r) => `sales:
-          +${r}`} />                                                     
-      245 +                          : <InlineBar value={c.sales} max={ma
-          +xChannel} color={t.series1} />}                               
-      246 +                        <span>{money(c.sales)}</span></div></t
-          +d>                                                            
-      247                        <td className="num"><Delta value={c.chan
-           gePct} text={pct(c.changePct)} /></td>
-      248                        <td className="num">{pct(c.gmPct, 1, fal
-           se)}</td>
-      249                        <td className="num"><Delta value={c.gmPc
-           t - c.pyGmPct} text={pp(c.gmPct, c.pyGmPct)} /></td>
-
-● Update(dashboard\src\App.jsx)
-  ⎿  Added 1 line
-      253                </tbody>
-      254              </table>
-      255            </div>
-      256 +          {split && <RegionLegend regions={splitRegions} color
-          +s={colors} />}                                                
-      257          </Card>
-      258 
-      259          <Card title="Top 10 customers" subtitle={`${win.label}
-           , ${label}. ${pct(topCustomers.reduce((s, c) => s + c.sales, 0
-           ) / k.sales, 0, false)} of sales.`}>
-
-● Update(dashboard\src\App.jsx)
-  ⎿  Added 4 lines, removed 2 lines
-      262              <tbody>
-      263                {topCustomers.map((c) => (
-      264                  <tr key={c.key}>
-      265 -                  <td>{custDim.get(c.key)?.name ?? c.key}<div 
-          -className="muted small">{custDim.get(c.key)?.segment} · {custD
-          -im.get(c.key)?.sales_rep}</div></td>                          
-      266 -                  <td><div className="bar-cell"><InlineBar val
-          -ue={c.sales} max={maxCust} color={t.series1} /><span>{money(c.
-          -sales)}</span></div></td>                                     
-      265 +                  <td>{custDim.get(c.key)?.name ?? c.key}<div 
-          +className="muted small">{custDim.get(c.key)?.segment} · {custD
-          +im.get(c.key)?.sales_rep} · {custRegion.get(c.key)}</div></td>
-      266 +                  <td><div className="bar-cell">              
-      267 +                    <InlineBar value={c.sales} max={maxCust} c
-          +olor={split ? colors[custRegion.get(c.key)]?.color ?? t.series
-          +1 : t.series1} />                                             
-      268 +                    <span>{money(c.sales)}</span></div></td>  
-      269                    <td className="num"><Delta value={c.changePc
-           t} text={pct(c.changePct)} /></td>
-      270                    <td className="num">{pct(c.gmPct, 1, false)}
-           </td>
-      271                  </tr>
-
-  Read 1 file (ctrl+o to expand)
-
-● Then the expenses table, the decliners list and the open-order chart:
-
-● Update(dashboard\src\App.jsx)
-  ⎿  Added 3 lines, removed 1 line
-      295              <tbody>
-      296                {opexGroups.map((g) => (
-      297                  <tr key={g.group}>
-      298 -                  <td>{g.group}</td><td className="num">{money
-          -(g.actual)}</td><td className="num">{money(g.budget)}</td>    
-      298 +                  <td>{g.group}                               
-      299 +                    {split && <div style={{ marginTop: 4 }}><I
-          +nlineStack row={g} split={splitRegions} colors={colors} max={m
-          +axOpex} /></div>}                                             
-      300 +                  </td><td className="num">{money(g.actual)}</
-          +td><td className="num">{money(g.budget)}</td>                 
-      301                    <td className="num"><Delta value={g.variance
-           } higherIsBetter={false} text={`${money(g.variance)} (${pct(g.
-           variancePct)})`} /></td>
-      302                    <td className="num"><Delta value={change(g.a
-           ctual, g.pyActual)} higherIsBetter={false} text={pct(change(g.
-           actual, g.pyActual))} /></td>
-      303                  </tr>
-
-● Update(dashboard\src\App.jsx)
-  ⎿  Added 1 line
-      304                ))}
-      305              </tbody>
-      306            </table>
-      307 +          {split && <RegionLegend regions={splitRegions} color
-          +s={colors} />}                                                
-      308          </Card>
-      309 
-      310          <Card title="Largest expense overspends by account" su
-           btitle={`${win.label}, all regions (account detail is company-
-           wide)`}>
-
-● Update(dashboard\src\App.jsx)
-  ⎿  Added 1 line, removed 1 line
-      280              <tbody>
-      281                {decliners.map((c) => (
-      282                  <tr key={c.key}>
-      283 -                  <td>{custDim.get(c.key)?.name ?? c.key}<div 
-          -className="muted small">{custDim.get(c.key)?.sales_rep}</div><
-          -/td>                                                          
-      283 +                  <td>{custDim.get(c.key)?.name ?? c.key}<div 
-          +className="muted small">{custDim.get(c.key)?.sales_rep} · {pyR
-          +egion.get(c.key) ?? custRegion.get(c.key)}</div></td>         
-      284                    <td className="num">{money(c.sales)}</td><td
-            className="num">{money(c.pySales)}</td>
-      285                    <td className="num"><Delta value={c.change}
-           text={`${money(c.change)} (${pct(c.changePct)})`} /></td>
-      286                  </tr>
-
-● Update(dashboard\src\App.jsx)
-  ⎿  Added 7 lines, removed 3 lines
-      356          </Card>
-      357 
-      358          <Card title="Open order book by order month (YYYYMM)"
-           subtitle={`${label}. ${money(openTotal)} open; ${money(openSta
-           le)} is dated 6+ months before the latest actuals month (${lat
-           est}).`} className="span-2">
-      359 -          <Columns t={t} rows={openBook} x="period" y="amount"
-          - color={t.series1} height={200}                               
-      360 -            labelFormat={(v) => (v > openTotal * 0.05 ? money(
-          -v) : "")}                                                     
-      361 -            tooltipRows={(p) => [[p.period, ""], ["Open order 
-          -amount", full(p.amount)]]} />                                 
-      359 +          {split ? (                                          
-      360 +            <StackedColumns t={t} rows={openBook} x="period" s
-          +plit={splitRegions} colors={colors} height={220} tooltipTitle=
-          +"Open orders" />                                              
-      361 +          ) : (                                               
-      362 +            <Columns t={t} rows={openBook} x="period" y="amoun
-          +t" color={t.series1} height={200}                             
-      363 +              labelFormat={(v) => (v > openTotal * 0.05 ? mone
-          +y(v) : "")}                                                   
-      364 +              tooltipRows={(p) => [[p.period, ""], ["Open orde
-          +r amount", full(p.amount)]]} />                               
-      365 +          )}                                                  
-      366          </Card>
-      367 
-      368          <div id="dq" className="span-2">
-
-● Update(dashboard\src\App.jsx)
-  ⎿  Added 2 lines
-       97 
-       98    const decliners = [...customers].filter((c) => c.pySales > 0
-           ).sort((a, b) => a.change - b.change).slice(0, 8);
-       99    const maxCust = Math.max(...topCustomers.map((c) => c.sales)
-           , 1);
-      100 +  const pyRegion = primaryRegion(data.customer_month, { cur: w
-          +in.py }, region); // where lost customers used to buy         
-      101 +  const maxOpex = Math.max(...opexGroups.map((g) => g.actual),
-          + 1);                                                          
-      102    const channelRows = [...channels].sort((a, b) => b.sales - a
-           .sales);
-      103    const maxChannel = Math.max(...channelRows.map((c) => c.sale
-           s), 1);
-      104 
-
-  Ran 1 shell command (ctrl+o to expand)
-● I'll also make the "worst region" call-outs follow the region filter whenever
-  more than one region is selected:
+● The zip came out corrupted because PowerShell 5.1's > wrote the file list as
+  UTF-16, so I'm deleting it and rewriting the list as plain ASCII. · summary
 
   Ran 2 shell commands (ctrl+o to expand)
 
-● Adding tests to prove the split views add up: regional pieces must equal each
-  chart's total, and every multi-region selection must reconcile.
+● I've created the zip at C:\Users\cm383\Desktop\IMC
+  Takehome\01_Candidate_source.zip (about 135 KB, 36 files). My first attempt
+  produced a broken zip because of a file-format problem with the file list, so
+  I deleted it and rebuilt it. I then checked that Windows opens the new zip and
+  sees all 36 files.
 
-● Update(dashboard\src\data\integrity.test.js)
-  ⎿  Added 54 lines
-       75      }
-       76    });
-       77 
-       78 +  const allRegions = [...new Set(data.region_month.map((r) => 
-          +r.region))].sort();                                           
-       79 +  const win = comparisonWindow(data.calendar, "2012-05", "ytd"
-          +);                                                            
-       80 +                                                              
-       81 +  it("multi-region selections reconcile (every pair of regions
-          +, and all-but-one)", () => {                                  
-       82 +    const selections = [];                                    
-       83 +    for (let i = 0; i < allRegions.length; i++) {             
-       84 +      for (let j = i + 1; j < allRegions.length; j++) selectio
-          +ns.push([allRegions[i], allRegions[j]]);                      
-       85 +      selections.push(allRegions.filter((_, x) => x !== i));  
-       86 +    }                                                         
-       87 +    for (const sel of selections) {                           
-       88 +      const bad = reconcileView(data, win, sel).filter((x) => 
-          +x.status !== "PASS");                                         
-       89 +      expect(bad, sel.join("+")).toEqual([]);                 
-       90 +    }                                                         
-       91 +  });                                                         
-       92 +                                                              
-       93 +  it("split by region: each product's regional changes add up 
-          +to its total change", () => {                                 
-       94 +    const rows = compareBySplit(data.product_month, win, (r) =
-          +> r.product_group, allRegions);                               
-       95 +    for (const r of rows) {                                   
-       96 +      const parts = allRegions.reduce((s, reg) => s + (r[reg] 
-          +?? 0), 0);                                                    
-       97 +      expect(Math.abs(parts - r.change), r.key).toBeLessThan(0
-          +.05);                                                         
-       98 +      const sales = allRegions.reduce((s, reg) => s + (r[`sale
-          +s:${reg}`] ?? 0), 0);                                         
-       99 +      expect(Math.abs(sales - r.sales), r.key).toBeLessThan(0.
-          +05);                                                          
-      100 +    }                                                         
-      101 +  });                                                         
-      102 +                                                              
-      103 +  it("split by region: open-order stacks add up to each month'
-          +s total", () => {                                             
-      104 +    for (const r of openOrderBook(data, ALL)) {               
-      105 +      const parts = allRegions.reduce((s, reg) => s + (r[reg] 
-          +?? 0), 0);                                                    
-      106 +      expect(Math.abs(parts - r.amount), r.period).toBeLessTha
-          +n(0.01);                                                      
-      107 +    }                                                         
-      108 +  });                                                         
-      109 +                                                              
-      110 +  it("split by region: small-multiple trends add up to the com
-          +bined trend", () => {                                         
-      111 +    const totalTrend = monthlyTrend(data, ALL, data.calendar);
-      112 +    const split = trendByRegion(data, allRegions, data.calenda
-          +r);                                                           
-      113 +    totalTrend.forEach((row, i) => {                          
-      114 +      const budget = split.reduce((s, x) => s + x.rows[i].budg
-          +et, 0);                                                       
-      115 +      expect(Math.abs(budget - row.budget), row.period).toBeLe
-          +ssThan(0.01);                                                 
-      116 +      if (row.actual !== null) {                              
-      117 +        const actual = split.reduce((s, x) => s + (x.rows[i].a
-          +ctual ?? 0), 0);                                              
-      118 +        expect(Math.abs(actual - row.actual), row.period).toBe
-          +LessThan(0.05);                                               
-      119 +      }                                                       
-      120 +    });                                                       
-      121 +  });                                                         
-      122 +                                                              
-      123 +  it("selection helpers: all ticked = ALL; colour assignment i
-          +gnores the filter", () => {                                   
-      124 +    expect(toSelection(allRegions, allRegions)).toBe(ALL);    
-      125 +    expect(toSelection(["Asia"], allRegions)).toEqual(["Asia"]
-          +);                                                            
-      126 +    expect(regionsOf(["Pacific", "Africa"], allRegions)).toEqu
-          +al(["Africa", "Pacific"]);                                    
-      127 +    const a = regionColors(THEMES.light, allRegions);         
-      128 +    const b = regionColors(THEMES.light, [...allRegions].rever
-          +se());                                                        
-      129 +    expect(a).toEqual(b);                                     
-      130 +  });                                                         
-      131 +                                                              
-      132    it("defaults to the latest month with actuals", () => {
-      133      expect(latestActualPeriod(data.calendar, data.region_month
-           )).toBe("2012-05");
-      134    });
+  It contains:
+  - ETL code: etl/, tests/test_pipeline.py and ETL.ipynb (with your uncommitted
+    changes)
+  - Dashboard code: dashboard/src/, index.html and vite.config.js
+  - Dependency files: requirements.txt, dashboard/package.json,
+    dashboard/package-lock.json and ruff.toml
+  - Docs: README.md, AI_USAGE.md (with your uncommitted changes), DATA_FILES.md,
+    data/README.md and the Claude transcript .md
 
-● Update(dashboard\src\data\integrity.test.js)
-  ⎿  Added 5 lines, removed 1 line
-       2  import { readFileSync, existsSync } from "node:fs";
-       3  import { createHash } from "node:crypto";
-       4  import { preciseSum, toRecords, verifyDataset } from "./integri
-          ty.js";
-       5 -import { comparisonWindow, kpis, latestActualPeriod, reconcileV
-         -iew, ALL } from "./metrics.js";                                
-       5 +import {                                                       
-       6 +  comparisonWindow, compareBySplit, kpis, latestActualPeriod, m
-         +onthlyTrend, openOrderBook, reconcileView, regionsOf,          
-       7 +  toSelection, trendByRegion, ALL,                             
-       8 +} from "./metrics.js";                                         
-       9 +import { regionColors, THEMES } from "../theme.js";            
-      10 
-      11  const entry = {
-      12    dataset: "x", file: "x.json", rows: 2, sha256: "abc",
+  It leaves out the assignment PDF, the raw CSVs, output/, .venv, node_modules
+  and the caches.
 
-  Ran 1 shell command (ctrl+o to expand)
+  Before you send it, unzip it somewhere else and follow your README from
+  scratch to confirm nothing is missing.
 
-● All 24 tests pass and the build is good. I'm letting the filters be set from
-  the URL so the split view can be screenshotted headlessly. · summary
+> <ide_opened_file>The user opened the file
+  c:\Users\cm383\AppData\Local\Temp\Rar$DIa22440.43737\AI_USAGE.md in the IDE.
+  This may or may not be related to the current task.</ide_opened_file>
 
-● Update(dashboard\src\App.jsx)
-  ⎿  Added 14 lines, removed 2 lines
-      33    const [period, setPeriod] = useState(() => latestActualPeriod
-          (calendar, data.region_month));
-      34    const [mode, setMode] = useState("ytd");
-      35    const regions = useMemo(() => [...new Set(data.region_month.m
-          ap((r) => r.region))].sort(), [data]);
-      36 -  const [picked, setPicked] = useState(regions);   // ticked re
-         -gions in the filter bar                                        
-      37 -  const [split, setSplit] = useState(false);       // break cha
-         -rts down by region                                             
-      36 +  // Filters can be preset from the URL, e.g. ?regions=Asia,Eur
-         +ope&split=1, so a view can be shared.                          
-      37 +  const params = useMemo(() => new URLSearchParams(window.locat
-         +ion.search), []);                                              
-      38 +  const [picked, setPicked] = useState(() => {                 
-      39 +    const fromUrl = (params.get("regions") || "").split(",").fi
-         +lter((r) => regions.includes(r));                              
-      40 +    return fromUrl.length ? regions.filter((r) => fromUrl.inclu
-         +des(r)) : regions;                                             
-      41 +  });                                                          
-      42 +  const [split, setSplit] = useState(params.get("split") === "1
-         +");                                                            
-      43 +  useEffect(() => {                                            
-      44 +    const p = new URLSearchParams(window.location.search);     
-      45 +    picked.length === regions.length ? p.delete("regions") : p.
-         +set("regions", picked.join(","));                              
-      46 +    split ? p.set("split", "1") : p.delete("split");           
-      47 +    const qs = p.toString();                                   
-      48 +    window.history.replaceState(null, "", qs ? `?${qs}` : windo
-         +w.location.pathname);                                          
-      49 +  }, [picked, split, regions]);                                
-      50    const region = useMemo(() => toSelection(picked, regions), [p
-          icked, regions]);
-      51    const label = selectionLabel(region);
-      52    const splitRegions = useMemo(() => regionsOf(region, regions)
-          , [region, regions]);
-
-  Read 1 file, ran 2 shell commands (ctrl+o to expand)
-
-● Background command "Start the Vite dev server" failed with exit code 1
-
-● The split view renders correctly across all panels, with region colours kept
-  consistent. The dev-server task reported a failure, so I'm checking why.
-  · summary
-
-  Ran 1 shell command (ctrl+o to expand)
-
-● The old dev server is still holding port 5173 because stopping the task didn't
-  kill its node process. I'll confirm that process is mine and then stop it.
-  · summary
-
-  Ran 1 shell command (ctrl+o to expand)
-
-● Now documenting the new filters in the README and committing:
-
-● Update(README.md)
-  ⎿  Added 10 lines
-       92 
-       93  - **Reporting month** is `YYYYMM`. It defaults to **May 2012**
-           , the latest month that has actuals (HistoryFlag = 1 and sales
-            recorded). **The data does not confirm that May 2012 is a clo
-           sed month**, so the page says so and you can pick an earlier m
-           onth. Budgets run to December 2012.
-       94  - **Year to date / Month** switches the comparison period. Pri
-           or year means the same months one year earlier.
-       95 +- **Region filter.** Tick any combination of regions. Click a 
-          +chip to include or exclude a region, double-click it to show o
-          +nly that region, or click a row in the region table. All headl
-          +ine figures, call-outs and breakdowns follow the selection.   
-       96 +- **Split charts by region.** Breaks every breakdown down by r
-          +egion:                                                        
-       97 +  - the monthly trend becomes one small chart per region, each
-          + with its own scale;                                          
-       98 +  - product-group changes are stacked by the region that drove
-          + them;                                                        
-       99 +  - channel sales, expense groups and the open-order book are 
-          +split by region;                                              
-      100 +  - customer rows show their region.                          
-      101 +                                                              
-      102 +  Each region keeps the same colour everywhere, whatever is se
-          +lected.                                                       
-      103 +- **Shareable views.** The filter state is kept in the URL, e.
-          +g. `?regions=Asia,Europe&split=1`.                            
-      104 +- **Region checks in the browser.** Each time the filters chan
-          +ge, the dashboard checks that the regional pieces add up to th
-          +e totals shown.                                               
-      105  - **Budget** is the sales budget for each region and month, co
-           mpared with *Sales Amount* on invoiced lines.
-      106  - **Gross margin** is Sales Amount minus Sales Cost Amount. **
-           Margin after opex** is gross margin minus operating expenses f
-           rom `Expenses.csv`.
-      107  - **Amounts** are in the common sample currency, with no curre
-           ncy symbol.
-
-  Ran 1 shell command (ctrl+o to expand)
-
-● The dashboard now has a region filter and a "Split charts by region" toggle,
-  and both are committed to the repo. The 24 dashboard tests pass, the build
-  succeeds, and I checked the split view in a screenshot. I only screenshotted
-  it with all regions selected; smaller selections are covered by the tests but
-  I didn't look at them on screen.
-
-  Region filter (a new bar under the header):
-  - Tick any combination of regions. Click a region to include or exclude it,
-    double-click it to show only that region, or click "All".
-  - Clicking a row in the regions table now shows only that region, and clicking
-    again goes back to all. Regions outside the filter appear faded in that
-    table.
-  - The headline figures, the attention list and every breakdown follow the
-    selection.
-
-  Split charts by region (a checkbox in the same bar):
-  - Monthly sales vs budget becomes one small chart per region. Each has its own
-    scale, because Americas sells about 200 times more than Middle East.
-  - Product groups: each bar is stacked by the regions that drove the change.
-    Growth goes right, decline goes left.
-  - Channels and operating expenses: each row's bar is split into regional
-    pieces.
-  - Open order book: the columns are stacked by region.
-  - Customer tables show each customer's region.
-
-  Each region has a fixed colour from the checked palette (it passed the
-  colour-blindness checks), so Asia is always green whatever else is selected.
-  Every split chart has a legend and a table view, which matters because four of
-  the colours are faint on a white background.
-
-  Data checks: each time the filters change, the page now also checks that the
-  regional pieces of sales, expenses and product sales add up to the headline
-  figures. If they don't, it blocks the figures as before. New tests cover:
-  - every pair of regions, and every "all but one" selection;
-  - regional pieces adding up to each product's total, each month's open orders
-    and the combined trend.
-
-  The filter settings are kept in the page address, so you can share or bookmark
-  a view, e.g. http://localhost:5173/?regions=Asia,Europe&split=1. The README
-  describes the new filters.
-
-  To see it, run npm run dev in dashboard/. I've stopped the dev servers I
-  started, including one that had kept running after I stopped its task earlier.
-
-> <ide_opened_file>The user opened the file c:\Users\cm383\Desktop\IMC
-  Takehome\01_Candidate\README.md in the IDE. This may or may not be related to
-  the current task.</ide_opened_file>
-
-> Can you explain the abbreviation you used PY?
-
-● PY means "prior year". It's the same period one year earlier, matching
-  whatever is selected:
-
-  ┌────────────────────────┬────────────────┬─────────────────┐
-  │       Selection        │ Current period │ PY (comparison) │
-  ├────────────────────────┼────────────────┼─────────────────┤
-  │ Year to date, May 2012 │ Jan–May 2012   │ Jan–May 2011    │
-  ├────────────────────────┼────────────────┼─────────────────┤
-  │ Month, May 2012        │ May 2012       │ May 2011        │
-  └────────────────────────┴────────────────┴─────────────────┘
-
-  It's always the same months a year apart, so seasonality doesn't distort the
-  comparison. The code is comparisonWindow in metrics.js.
-
-  On the dashboard it appears as:
-  - "vs PY": percentage change in sales against the prior year, in the regions,
-    channels and top-customers tables, and the expenses table header.
-  - "GM vs PY": change in gross margin %, in percentage points (pp), against the
-    prior year.
-
-  The other short forms are YTD (year to date), GM (gross margin), pp
-  (percentage points) and Opex (operating expenses).
-
-  The README explains "prior year" in words, but the dashboard never defines PY.
-  The headline tiles say "vs prior year" in full, while the tables use "vs PY",
-  which is inconsistent. For a CFO walkthrough I'd suggest either spelling it
-  out as "vs prior year" in the column headers, or adding a one-line key to the
-  footer.
-
-  Do you want me to replace "PY" with "prior year" in the dashboard's column
-  headers and commit the change?
-
-> <ide_opened_file>The user opened the file c:\Users\cm383\Desktop\IMC
-  Takehome\01_Candidate\README.md in the IDE. This may or may not be related to
-  the current task.</ide_opened_file>
-
-> Can you change the dashboard to not use that abbreviation
-
-  Searched for 1 pattern (ctrl+o to expand)
-
-● The abbreviation only appears in 4 table headers; the code's variable names
-  like pyLabel never appear on screen. Replacing them:
+> Can you help me push it into a private repo to share
 
   Ran 2 shell commands (ctrl+o to expand)
 
-> Can you also please expand Gross Margin to be labelled fully
-
-  Searched for 1 pattern (ctrl+o to expand)
-
-● "GM" appears in 6 headers across 2 files. Expanding them:
-
-  Ran 1 shell command (ctrl+o to expand)
-
-● No "GM" is left on screen. The headers are much longer now, especially in the
-  10-column regions table, so I'll check the layout in a screenshot:
-
-  Read 1 file, ran 2 shell commands (ctrl+o to expand)
-
-● The regions table looks right, but the wide numeric headers in Channels wrap
-  segment names onto 2–3 lines, so I'm letting them wrap. I'm also fixing Middle
-  East's margin change, which shows "▲ –" when it should show a plain dash.
-  · summary
-
-  Read 1 file, ran 2 shell commands (ctrl+o to expand)
-
-● Both fixes look right: segment names fit again and Middle East shows a plain
-  dash. Stopping the dev server (including its node process this time), then
-  running the tests and committing:
-
-● Stop Task  ⎿  cd "/c/Users/cm383/Desktop/IMC Takehome/01_Candidate/dashboard" && npx
-     vite --port 5173 --strictPort · stopped
+● Answered Claude's questions:
+  ⎿  · The assignment PDF is no longer tracked, but it is still in your earlier
+     commits. Anyone with access to the private repo could find it in the
+     history if you push it as it is. How should I push? → Can you push the
+     region filter commits first and then do a fresh history commit?
+     · Should the Claude transcript file
+     (2026-12-19-...-design-a-python-etl-wi.md) go into the repo? → Include it
 
   Ran 1 shell command (ctrl+o to expand)
 
-● Both changes are done and committed in 2 commits. The dashboard's 24 tests
-  still pass, and I checked the result in a screenshot.
+● I can't push yet. There are two problems.
 
-  "PY" is now "prior year". The 4 table headers that used it now read "vs prior
-  year".
+  1. Your request conflicts with keeping the PDF private. The PDF was added in
+  your very first commit (838dd57). That means every commit after it still
+  contains the PDF, the region filter ones included. If I push those commits as
+  they are, anyone with access to the repo can find the PDF in the history.
 
-  "GM" is now "Gross margin". The 6 headers that used it now read "Gross margin
-  %" and "Gross margin vs prior year". They're in the regions, channels and
-  top-customers tables, and in the product chart's table view.
+  You can keep both your commit history and the PDF private: I'd rewrite all 9
+  commits with the PDF taken out, keeping the same messages and order. On top of
+  those I'd add one new commit with your current changes (AI_USAGE.md,
+  ETL.ipynb, the .gitignore change and the transcript). I'll do the rewrite on
+  copies of your branches, so your local branches stay as they are.
 
-  Two small fixes came along with this:
-  - Wrapping headers: the longer headers squeezed the Channels segment names
-    onto 2–3 lines. The number column headers can now wrap instead.
-  - Middle East margin change: it showed "▲ –" because there's no prior-year
-    figure to compare with. It now shows a plain "–" with no arrow.
+  2. There's no GitHub repo to push to yet. This project isn't connected to
+  GitHub, and the GitHub command-line tool isn't installed, so I can't create
+  the repo for you. To create it:
+  1. Go to github.com/new.
+  2. Give it a name and choose Private.
+  3. Leave README, .gitignore and license unticked so the repo starts empty.
+  4. Click Create repository, then paste the URL here (like
+     https://github.com/Liucheee/<name>.git).
 
-  The dashboard still uses a few other short forms:
-  - "Opex", as in "Opex vs budget" and "Margin after opex";
-  - "pp" (percentage points) on margin changes;
-  - "YTD" in period labels such as "YTD May 2012".
+  Your two branches also differ: cleanup/audit-fixes has 3 commits that main
+  doesn't have. Unless you say otherwise, I'll push both branches and make main
+  the default.
 
-  Should I spell those out as well?
+  Should I rewrite the history to remove the PDF, add the new commit, and push
+  to the repo once you send its URL?
 
-> Those should be fine
+> yes please rewrite history to remove the PDF and add the new commit and push
+  to here https://github.com/Liucheee/Takehome.git
 
-● Understood, I'll leave "Opex", "pp" and "YTD" as they are. Everything is
-  committed, so the repo is up to date.
+● I'll commit your current changes first, then rewrite the history to remove the
+  PDF. Before committing, I'm checking the transcript for anything that looks
+  like a secret.
 
-  The one thing still outstanding for your submission is AI_USAGE.md. It's still
-  the blank template, and the brief also asks for this session's history to be
-  saved in an ai_history/ folder.
+  Committed 4755d7b, searched for 1 pattern (ctrl+o to expand)
 
-> Can you actually convert pp to % as that reads more clearly
-
-  Searched for 1 pattern (ctrl+o to expand)
-
-● The pp() formatter controls the unit, so I'm switching its suffix to %. I'm
-  also rewording the attention-list margin drop to show both values, so it can't
-  be misread as a relative fall. · summary
-
-  Ran 2 shell commands (ctrl+o to expand)
-
-● Gross margin changes now show as % instead of pp, for example "+3.0% vs prior
-  year" on the gross margin tile. The change is committed, and the 24 tests and
-  the build pass. It's a single formatting change, so every place that showed pp
-  now shows %: the gross margin tile, the "Gross margin vs prior year" columns
-  in the regions and channels tables, and the attention list.
-
-  I also reworded the attention item about the region with the biggest margin
-  drop to show both values. It now reads "Pacific gross margin fell from 55.7%
-  to 49.8% (−5.9%)", where before it said "fell −5.9 pp".
-
-  One thing to be ready for in the walkthrough: "+3.0%" here means margin went
-  from 42.9% to 45.9%, a gap of 3 points. Someone could instead read it as
-  margin growing by 3% of itself, which would be 42.9% → 44.2%. Seeing both
-  values in the attention list helps, but in the tables a CFO might ask which
-  one you mean.
-
-> <ide_opened_file>The user opened the file c:\Users\cm383\Desktop\IMC
-  Takehome\01_Candidate\ETL.ipynb in the IDE. This may or may not be related to
-  the current task.</ide_opened_file>
-
-> Can you also please go thoguh the dashboard again and standardise the
-  spelling of labels as I have noticed there are some inconsistencies such as
-  Budget/ vs budget in the regions: Sales vs budget and Prior year
-
-● I'll go through every label on screen rather than fixing only the one you
-  spotted. First, collecting the visible text from all components:
+● I've committed your changes and saved the original branches as backup/main and
+  backup/cleanup-audit-fixes. Next I'll remove the PDF from every commit on
+  both branches.
 
   Ran 1 shell command (ctrl+o to expand)
 
-● Found three kinds of inconsistency in the report's headers, titles and labels,
-  and subtitles mix separators. I'm applying one naming and separator scheme
-  across the whole report next. · summary
+● The PDF is now removed from all 10 commits, with messages and order intact.
+  I'm rewording the last commit message, which still mentions the PDF, and then
+  pushing. · summary
 
-  Ran 1 shell command (ctrl+o to expand)
+  Ran 2 shell commands · 1 failed (ctrl+o to expand)
+● I rewrote the history and committed everything, but the push failed: GitHub
+  rejected the login. Nothing has been uploaded.
 
-● Applying the changes with a script that stops if any expected text isn't
-  found, so nothing is silently skipped:
+  What's done locally:
+  - The PDF is gone from all 10 commits on main and cleanup/audit-fixes, and the
+    commit messages and order are unchanged. The PDF is still in your folder.
+  - Your latest changes are in a new commit at the top of cleanup/audit-fixes
+    (faf8fd8).
+  - origin now points to https://github.com/Liucheee/Takehome.git.
+  - I kept your original, unrewritten branches locally as backup/main and
+    backup/cleanup-audit-fixes. They still contain the PDF, so don't push them.
 
-  Ran 1 shell command (ctrl+o to expand)
+  Why the push failed: git's credential manager sent a GitHub login it had
+  saved, and GitHub said it was invalid or expired ("Password authentication is
+  not supported"). Signing in needs a browser window, and I can't open one from
+  here, so you'll need to run the push yourself.
 
-● All edits applied. Now checking for anything left over: lowercase headers, the
-  old status wording, and the old abbreviated forms:
+  To push:
+  1. In the VS Code terminal, delete the saved GitHub login:
+  cmdkey /delete:git:https://github.com
+  2. Push both branches:
+  git push -u origin main cleanup/audit-fixes
+     A GitHub sign-in window should open. Choose Sign in with your browser.
+  3. If no window opens, it will ask for a username and password. Enter your
+     GitHub username, and for the password paste a personal access token rather
+     than your GitHub password. To create one, go to GitHub → Settings →
+     Developer settings → Personal access tokens → Tokens (classic), and give it
+     the repo scope.
 
-  Ran 1 shell command (ctrl+o to expand)
+  After it pushes: on the repo page, go to Settings → Collaborators and add the
+  reviewer to share it. When you're satisfied with the upload, you can delete
+  the local backups with git branch -D backup/main backup/cleanup-audit-fixes.
 
-● Clean. I'll check it on screen, as longer headers and titles can break the
-  layout:
+  Tell me once it's pushed and I'll check that the PDF can't be found anywhere
+  on GitHub.
 
-  Read 1 file, ran 2 shell commands (ctrl+o to expand)
-
-● Background command "Start the Vite dev server" failed with exit code 1
-
-● The layout checks out, but the dev-server task failed because an older server
-  still held the port, so the screenshot came from that one. I'm stopping that
-  leftover process and then committing. · summary
+> Should be signed in now
 
   Ran 3 shell commands · 1 failed (ctrl+o to expand)
 
-● I've gone through every label on the dashboard and standardised them. The
-  change is committed, the 24 tests and the build pass, and I checked the full
-  page in a screenshot.
+● I haven't pushed, and the repo is still empty. There are two problems.
 
-  Rules applied everywhere:
-  - Sentence case: only the first word and names (regions, customers) are
-    capitalised. Mid-label terms stay lowercase: budget, prior year, gross
-    margin, opex.
-  - Column headers name their measure:
-    - "vs budget" → "Sales vs budget"
-    - "vs prior year" → "Sales vs prior year" (and "Actual vs prior year" for
-      expenses)
-    - "Prior year" → "Prior year sales"
-    - "Over budget" → "Variance", as in the expenses table
-  - Titles follow "measure by dimension":
-    - "Regions: sales vs budget and prior year" → "Sales vs budget and prior
-      year by region"
-    - "Product groups: sales change…" → "Sales change vs prior year by product
-      group"
-    - "Channels" → "Sales by channel"
-  - Subtitles follow "period · regions · note", for example "YTD May 2012 · All
-    regions · 80% of sales". Before, they mixed commas, full stops and "·".
-  - One set of status labels: On track / Watch / Needs attention, and the legend
-    under the regions table now uses the same words. Before, the chips said
-    "On/above plan" or "Within budget" while the legend said "at or above
-    budget".
-  - Same names everywhere:
-    - "Actual" → "Actual sales" in tooltips
-    - "Open order amount" → "Open orders"
-    - receivables ageing columns now say "31–60 days" and "60+ days", matching
-      the bar legend
-    - the data-quality panel now uses the dashboard's names ("Gross margin",
-      "Receivables 31–60 days") instead of the source field names ("Sales
-      margin", "AR 31–60")
+  1. The repo is public. GitHub's API reports Liucheee/Takehome as public, not
+  private. Anyone could see your code if we pushed now, so I stopped. To make it
+  private:
+  1. Open the repo on GitHub and go to Settings.
+  2. Scroll to the Danger Zone at the bottom.
+  3. Click Change visibility, then Make private.
 
-  Since you'll be presenting this, note that some card titles are now worded
-  differently from before. The full list of changes is in the commit message.
+  2. Git still has no saved GitHub login. Signing in to github.com in your
+  browser doesn't log git in. When I tried to push, git wanted to ask for a
+  username, but my session can't answer prompts, so it gave up. The sign-in has
+  to happen once in your own terminal.
+
+  Once the repo is private, run this in the VS Code terminal:
+  git push -u origin main cleanup/audit-fixes
+  When the GitHub sign-in window opens, choose Sign in with your browser. If it
+  asks for a password instead, paste a personal access token with the repo
+  scope. Git saves the login once the push succeeds, so later pushes work from
+  here too.
+
+  Tell me when it's done and I'll confirm the repo is private, both branches are
+  there and the PDF can't be found anywhere on GitHub.
+
+> Should be private now
+
+  Ran 1 shell command · 1 failed (ctrl+o to expand)
+
+● The two checks disagree: GitHub's API still says public, but git now asks for
+  a login, which means the repo is private. The API result is probably a cached
+  copy, so I'll check again.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The repo is private now. When I checked again without the cache, both the API
+  and the repo's web page returned 404 to anyone not logged in, which is what
+  GitHub shows for a private repo. The "public" result just before was a cached
+  copy.
+
+  The repo is still empty. Git on this computer has no saved GitHub login, and I
+  can't do the sign-in from here.
+
+  Run this in the VS Code terminal:
+  git push -u origin main cleanup/audit-fixes
+  When the sign-in window opens, choose Sign in with your browser. If it asks
+  for a password instead, paste a personal access token with the repo scope.
+  After that first successful push, git remembers the login.
+
+  Tell me when it's done and I'll check that both branches arrived and the PDF
+  can't be found anywhere on GitHub.
+
+> should be signed in now
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● Both branches are on GitHub at Liucheee/Takehome, and the repo is private.
+
+  - Branches: GitHub has only main and cleanup/audit-fixes, and each matches
+    your local branch exactly. The two backup branches stayed on your computer.
+  - The PDF can't be found: none of the commits pushed to GitHub contain the
+    PDF, and no PDF file is anywhere in what was pushed.
+  - Tracking: your local branches are now linked to the GitHub ones, so git push
+    and git pull work without extra arguments.
+
+  main is the default branch, but it doesn't have your last four commits. Those
+  are the Ruff/Prettier formatting, the readability cleanup, the region filter
+  fix and today's commit. A reviewer opening the repo would see the older code
+  unless they switch branches. You can fix this by merging cleanup/audit-fixes
+  into main and pushing. It's a straight fast-forward with no conflicts, because
+  main has nothing that cleanup/audit-fixes doesn't.
+
+  To share it, go to the repo's Settings → Collaborators and add the reviewer's
+  GitHub username. Once you're happy with the upload, delete the local backups
+  with git branch -D backup/main backup/cleanup-audit-fixes.
+
+  Want me to merge cleanup/audit-fixes into main and push it to GitHub?
+
+> How is Gross margin calculated on the dashboard
+  ⎿  2 skills available
+
+  Searched for 6 patterns · 1 failed (ctrl+o to expand)
+
+● Gross margin % is total gross margin divided by total sales for whatever is
+  selected. Each total is summed first and then divided; the dashboard doesn't
+  average monthly or per-region percentages.
+
+  1. Gross margin for each sales line (ETL)
+
+  The dollar margin is taken straight from the source's Sales Margin Amount
+  column (transform.py:130 (etl/transform.py#L130)). The ETL doesn't calculate
+  it as sales minus cost. Instead, check V07 confirms that Sales Amount = Sales
+  Cost Amount + Sales Margin Amount holds to within one cent on every invoiced
+  line (validate.py:266-271 (etl/validate.py#L266-L271)). That's why the
+  dashboard's help text (App.jsx:704 (dashboard/src/App.jsx#L704)) can describe
+  margin as "Sales − Cost". The ETL then sums margin and sales by region/month,
+  product, channel and customer.
+
+  2. Gross margin % (dashboard)
+
+  In metrics.js:107-113 (dashboard/src/data/metrics.js#L107-L113):
+  const margin = s(win.cur, "margin");    // Σ margin over the selected months
+  and regions
+  const gmPct  = ratio(margin, sales);    // margin / sales, null if sales is 0
+  const pyGmPct = ratio(pyMargin, pySales); // same for the prior-year months
+  - Because totals are divided, large regions and months carry more weight than
+    small ones.
+  - The region, product and channel tables use the same formula for each row
+    (metrics.js:210-212 (dashboard/src/data/metrics.js#L210-L212)).
+  - "Margin after opex" is gross margin $ minus regional operating expenses
+    (metrics.js:114 (dashboard/src/data/metrics.js#L114)).
+
+  3. The "vs prior year" change, which may be misleading
+
+  gmChange = gmPct − pyGmPct, and format.js:28-31
+  (dashboard/src/format.js#L28-L31) displays it as (a − b) × 100 followed by a %
+  sign. So a margin that drops from 30.0% to 27.0% shows as "−3.0%".
+
+  That figure is really −3.0 percentage points. The relative change is −10% (27
+  ÷ 30 − 1). The earlier commit "Show gross margin changes as % instead of pp"
+  changed the label but not the calculation. A finance reader could take "−3.0%"
+  to mean the margin shrank by 3%, so the suffix should either go back to "pp"
+  or the calculation should become a / b − 1.
+
+  Want me to fix that, and if so, should it show percentage points or the
+  relative % change?
+
+> For the Open order book can you conrim if that is orders were placed 6 months
+  ago and order hasnt been marked as delivered
+
+  Searched for 5 patterns, read 1 file, ran 1 shell command (ctrl+o to expand)
+
+● Not quite. The open order book isn't limited to orders from 6 or more months
+  ago. It includes every open order whatever its date. The 6-month rule only
+  decides which part of the book gets flagged as stale. Also, "open" comes from
+  the order's status in the source data. The dashboard never checks a delivery
+  date.
+
+  What counts as an open order
+
+  1. A row in the source data FactTable counts as open when its OrderStat column
+     says Open (validate.py:40-45 (etl/validate.py#L40-L45), validate.py:198
+     (etl/validate.py#L198)). Other statuses are Invoiced, Cancelled and Back
+     Order. The dashboard simply trusts that status field.
+  2. Check V05 confirms that Open Order Amount appears only on open rows
+     (validate.py:228-235 (etl/validate.py#L228-L235)). There are 1,295 open
+     rows, and they hold all the open-order value.
+  3. The ETL adds up Open Order Amount by month and region (transform.py:231-236
+     (etl/transform.py#L231-L236)). The month is the row's YYYYMM, which the
+     README describes as the order line's month.
+  4. Delivery dates aren't used at all. Promised Delivery Date, OrderDate and
+     Late Shipment are deliberately excluded because the brief rules out that
+     date basis (config.py:202-206 (etl/config.py#L202-L206)). So "open" means
+     the order isn't invoiced, cancelled or back-ordered. It doesn't mean "past
+     its delivery date".
+
+  How the 6-month stale flag works (metrics.js:404-407
+  (dashboard/src/data/metrics.js#L404-L407))
+
+  - The total shown in the "Open order book" tile and chart covers all open
+    orders, from every month.
+  - The stale amount is the open orders whose month is 6 or more months before
+    the latest month with actual sales (STALE_ORDER_MONTHS = 6, metrics.js:14
+    (dashboard/src/data/metrics.js#L14)). For example, if the latest actuals
+    month is 2012-05, orders from 2011-11 or earlier are stale.
+  - The 6 months are counted back from the latest month in the data, not from
+    today.
+  - If stale orders make up more than 25% of the book, the attention list shows
+    a critical item suggesting someone check whether those orders can still be
+    delivered or should be cancelled (App.jsx:771-774
+    (dashboard/src/App.jsx#L771-L774)). In this data about 97% of the book is
+    from Sep–Nov 2011, so that item appears.
+
+  A one-line description for the README or dashboard: "Open order book = Open
+  Order Amount on lines with status 'Open', by order month. Stale = open orders
+  dated 6+ months before the latest actuals month."
+
+> Can you remove the Flag about the duplicate data in the dashboard
+
+  Searched for 1 pattern (ctrl+o to expand)
+
+● The code now has an open-order flagging step in etl/open_orders.py. I'm
+  checking each place the dashboard mentions duplicates to find the flag you
+  mean. · summary
+
+  Searched for 1 pattern, ran 1 shell command (ctrl+o to expand)
+
+● Answered Claude's questions:
+  ⎿  · The dashboard has several duplicate-data flags. Which ones should I
+     remove? → Copied-month banner, Copied-month attention item
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● I'm stripping the red banner, the "(repeats …)" note in the month picker and
+  its attention item from the product drill-down, plus the variables and imports
+  only they used, since the red styling is shared with unrelated errors.
+  · summary
+
+  Searched for 1 pattern, read 1 file (ctrl+o to expand)
+
+● Update(dashboard\src\App.jsx)
+  ⎿  Removed 1 line
+       8    comparisonWindow,
+       9    compareBy,
+      10    compareBySplit,
+      11 -  copiedMonths,                                                
+      11    customerSummary,
+      12    expenseAccounts,
+      13    expenseByGroupSplit,
+
+● Update(dashboard\src\App.jsx)
+  ⎿  Removed 1 line
+      15    inventorySummary,
+      16    kpis,
+      17    latestActualPeriod,
+      18 -  monthCopyIndex,                                              
+      18    monthlyTrend,
+      19    openOrderBook,
+      20    openOrderSummary,
+
+● Update(dashboard\src\App.jsx)
+  ⎿  Removed 1 line
+      177    );
+      178    const channelNames = useMemo(() => [...new Set(data.customer
+           s.map((c) => c.segment))].sort(), [data]);
+      179    const productGroupNames = useMemo(() => [...new Set(data.pro
+           duct_month.map((r) => r.product_group))].sort(), [data]);
+      180 -  const copyIndex = useMemo(() => monthCopyIndex(data), [data]
+          -);                                                            
+      180 
+      181    // Fail closed: if the view's own totals disagree, show no n
+           umbers.
+      182    if (viewFailures.length) {
+
+● Update(dashboard\src\App.jsx)
+  ⎿  Removed 1 line
+      193    const ar = receivablesSummary(data.ar_accounts);
+      194    const inv = inventorySummary(data.inventory_by_class);
+      195    const open = openOrderSummary(data, region);
+      196 -  const copies = copiedMonths(data, win.cur);                 
+      196    // Largest operating expense overspend in the selected month
+            (account detail is company-wide).
+      197    const monthOverspends = expenseAccounts(data, { cur: [period
+           ], py: [] });
+      198    const worstOverspend = monthOverspends[0]?.variance > 0 ? mo
+           nthOverspends[0] : null;
+
+● Update(dashboard\src\App.jsx)
+  ⎿  Removed 1 line
+      217      region,
+      218      cust,
+      219      latest,
+      220 -    copies,                                                   
+      220      reps: repsAll,
+      221      worstDrivers,
+      222    });
+
+● Update(dashboard\src\App.jsx)
+  ⎿  Removed 1 line
+      247                    <option key={m} value={m}>
+      248                      {c.month_label} {c.fiscal_year}
+      249                      {m === latest ? " (latest actuals)" : ""}
+      250 -                    {copyIndex.get(m)?.is_copy ? ` (repeats ${
+          -copyIndex.get(m).match_period})` : ""}                        
+      250                    </option>
+      251                  );
+      252                })}
+● Update(dashboard\src\App.jsx)
+  ⎿  Removed 10 lines
+      311          </p>
+      312        )}
+      313 
+      314 -      {copies.map((c) => (                                    
+      315 -        <p key={c.period} className="notice copy" role="alert"
+          ->                                                             
+      316 -          <b>Copied data: {c.period}</b> repeats {c.match_peri
+          -od}. {pct(c.identical_share, 0, false)} of its{" "}           
+      317 -          {c.lines.toLocaleString("en-GB")} invoice lines ({mo
+          -ney(c.identical_sales)} of {money(c.sales)} sales) are        
+      318 -          identical to {c.match_period} in customer, item, qua
+          -ntity and amount; only the invoice numbers differ.{" "}       
+      319 -          {win.cur.length > 1 ? "It is included in the year-to
+          --date figures. " : ""}Treat its actuals with caution.         
+      320 -          Pipeline check V13.                                 
+      321 -        </p>                                                  
+      322 -      ))}                                                     
+      323 -                                                              
+      314        <section className="tiles" aria-label="Headline figures"
+           >
+      315          <StatTile hero label={`Sales, ${win.label}`} value={mo
+           ney(k.sales)}>
+      316            <Delta value={k.salesVsBudget} text={pct(k.salesVsBu
+           dget)} suffix={`vs budget ${money(k.budget)}`} />
+
+● Update(dashboard\src\App.jsx)
+  ⎿  Removed 7 lines
+      975    region,
+      976    cust,
+      977    latest,
+      978 -  copies,                                                     
+      978    reps,
+      979    worstDrivers,
+      980  }) {
+      981    const out = [];
+      983 -  for (const c of copies) {                                   
+      984 -    out.push({                                                
+      985 -      s: STATUS.critical,                                     
+      986 -      text: `${c.period} looks copied: ${pct(c.identical_share
+          -, 0, false)} of its invoice lines (${money(c.identical_sales)}
+          -) repeat ${c.match_period} exactly. Confirm the month's actual
+          -s before relying on them.`,                                   
+      987 -    });                                                       
+      988 -  }                                                           
+      982    const worstRep = reps[0];
+      983    if (worstRep && worstRep.change < 0 && worstRep.stoppedCount
+            > 0) {
+      984      out.push({
+
+● Now I'll check that nothing else uses the removed code, then run the dashboard
+  tests and a build.
+
+  Searched for 1 pattern, ran 1 shell command (ctrl+o to expand)
+
+● README line 130 still describes the banner I just removed, so I'll update it.
+
+  Read 1 file (ctrl+o to expand)
+
+● Update(README.md)
+  ⎿  Added 1 line, removed 1 line
+      127 
+      128  - **What drove the product group change.** Pick a product grou
+           p (it defaults to the largest decline) to see the customers an
+           d items that contributed most to its change, plus an *All othe
+           r* row so the parts add back to the total. If the detail files
+            fail verification, or do not add back to the product total, t
+           he panel shows no figures. The product-decline attention item
+           names the largest customer and item behind it.
+      129  - **Sales rep panel.** Customers grouped by their sales rep (`
+           CustomerMaster` → `SalesRepMaster`), worst change vs prior yea
+           r first. Click a rep to see their customers, each with their c
+           hannel, main product group and the last month they bought anyt
+           hing. *Channel* and *Product group* filters restrict the panel
+            to one channel or product group (the product group filter bec
+           omes available once the detail files have loaded). Sales rep i
+           s the only customer grouping with names; Business Family, Zone
+            Mgr, Regional Sales Mgr and Distribution Channel Mgr are code
+           s with no lookup table, and there is no parent-company link be
+           tween customers.
+      130 -- **Copied months.** When the selected period contains a month
+          - flagged by check V13, a red notice and an attention item say 
+          -so, and the month picker marks it, e.g. *May 2012 (repeats 201
+          -1-11)*.                                                       
+      130 +- **Copied months.** Months flagged by check V13 are not calle
+          +d out on the main dashboard; the V13 warning is listed under *
+          +Data quality and reconciliation*.                             
+      131 
+      132  ### Things noticed in the data
+      133 
+
+● I've removed both copied-month flags from the dashboard. The 43 dashboard
+  tests pass, the production build succeeds and Prettier finds no formatting
+  problems.
+
+  Removed from App.jsx (dashboard/src/App.jsx):
+  - The red "Copied data: 2012-05 repeats 2011-11…" banner above the headline
+    tiles.
+  - The "(repeats 2011-11)" note after month names in the reporting-month
+    picker. You chose this as part of the banner option.
+  - The "…looks copied" critical item in the attention list.
+  - The two imports and variables that only these flags used.
+
+  Left in place:
+  - The open-order duplicates attention item, which you chose to keep.
+  - The pipeline check behind the flags (V13) still runs. Its warning still
+    appears in the expanded detail of the Data quality and reconciliation card.
+    I updated README.md:130 (README.md#L130) to say this, because it still
+    described the banner.
+  - The README's data notes still describe the copied months in "Things noticed
+    in the data" (around line 144). That's a finding about the data, not a
+    description of the dashboard, so I didn't change it.
+  - The product drill-down notices reuse the same red styling, but they're
+    unrelated error messages. I didn't touch them.
+
+  None of this is committed or pushed yet. Do you want me to commit it and push
+  it to the Takehome repo?
+
+> Can you please double check if the dashboard pipeline has crashed?
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The last pipeline run passed, and some Node processes are still running,
+  likely the dashboard dev server. I'm checking whether the server responds,
+  then rerunning the pipeline and its tests. · summary
+
+  Ran 3 shell commands · 1 failed (ctrl+o to expand)
+
+● Nothing has crashed. I re-ran the whole pipeline and every test, and it all
+  passed.
+
+  - ETL pipeline: I re-ran it from scratch (python -m etl). It passed in 4
+    seconds with 302 checks passed, 4 warnings and 0 failures, and published all
+    17 datasets. The dashboard is now using this new run.
+  - The 4 warnings were all there before:
+    - 52 account-master rows whose group is missing from the group table (no
+      money attached).
+    - The open-order duplicates and oversized lines (V12).
+    - The copied months (V13).
+
+    These are flags about the data. They're designed not to block publishing.
+  - Python tests: 15 of 15 passed.
+  - Dashboard tests: 43 of 43 passed against the new output.
+  - Dev servers: two are running, and both respond normally:
+    http://localhost:5173 (started at 5:07 pm) and http://localhost:5174
+    (started at 7:00 pm). The second probably started because port 5173 was
+    already taken when the dashboard was launched again. Either address works.
+    Close the terminal for the one you don't need.
+
+  If the page looked broken in your browser, refresh it so it picks up the new
+  data and the code changes I made earlier. If something still looks wrong after
+  that, tell me what you see.
+
+> Can you also please review the Open order book needs attention warning
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Next I'll calculate the numbers this warning would show from the data just
+  published, to check they add up.
+
+  Ran 3 shell commands · 1 failed (ctrl+o to expand)
+
+● I checked the warning's logic in etl/open_orders.py, metrics.js:485-507
+  (dashboard/src/data/metrics.js#L485-L507) and App.jsx:1033-1036
+  (dashboard/src/App.jsx#L1033-L1036), and recalculated its figures from the
+  data published a few minutes ago. The figures match the source and the flags
+  are applied correctly. The problems are in what the message says and when it
+  appears.
+
+  How the warning works
+
+  Each open order line is put in exactly one group: the first rule it meets, in
+  order duplicate → oversized → lapsed → stale → recent. The groups add back to
+  the reported total. The warning appears (as critical) when duplicate +
+  oversized + lapsed lines make up more than 25% of the book. With all regions
+  selected it currently reads roughly:
+
+  ▎ Open order book: 6.04M reported, but 4.03M is duplicate copies or lines
+  ▎ larger than the item has ever invoiced, and 1.01M is for customers with no
+  ▎ sales in 2012. Only 33.7K is recent and unflagged.
+
+  ┌──────────────────────────────────────┬───────────┬───────┬───────┐
+  │                Group                 │  Amount   │ Share │ Lines │
+  ├──────────────────────────────────────┼───────────┼───────┼───────┤
+  │ Duplicate copy                       │ 750,744   │ 12.4% │ 7     │
+  ├──────────────────────────────────────┼───────────┼───────┼───────┤
+  │ Larger than item ever invoiced       │ 3,278,352 │ 54.3% │ 110   │
+  ├──────────────────────────────────────┼───────────┼───────┼───────┤
+  │ Customer with no 2012 sales          │ 1,012,982 │ 16.8% │ 364   │
+  ├──────────────────────────────────────┼───────────┼───────┼───────┤
+  │ Stale (6+ months old, no other flag) │ 966,688   │ 16.0% │ 728   │
+  ├──────────────────────────────────────┼───────────┼───────┼───────┤
+  │ Recent and unflagged                 │ 33,690    │ 0.6%  │ 86    │
+  ├──────────────────────────────────────┼───────────┼───────┼───────┤
+  │ Total                                │ 6,042,456 │       │       │
+  └──────────────────────────────────────┴───────────┴───────┴───────┘
+
+  Problems I found
+
+  1. The figures in the message don't add up. 4.03M + 1.01M + 33.7K = 5.08M,
+     against 6.04M reported. The missing 967K is the stale group, which the
+     message never mentions. A finance reader who adds the figures will think
+     something is wrong.
+  2. Regions where the book is almost all stale don't get a warning. The trigger
+     counts only duplicate, oversized and lapsed lines, so the stale group is
+     ignored.
+     - With Asia selected, 77% of its 160K book is stale and only 0.3% is
+       recent, but only 23% is flagged, so no warning appears.
+     - Pacific is 99% stale (11K) and shows no warning either.
+
+     Triggering on "everything except recent" would catch these.
+  3. There's no minimum size. With Africa selected, a book of only 17.7K raises
+     a critical item. That may be too loud for such a small amount.
+  4. The cut-off month is one of the copied months. The 6-month age and "no
+     sales in 2012" are both measured from 2012-05, which check V13 found to be
+     a 100% copy of 2011-11. The effect is small, because 2012 still has real
+     sales in January to April. Still, a reviewer may ask about it.
+  5. Minor wording: "no sales in 2012" really means January to May 2012, so "no
+     sales so far in 2012" would be more accurate.
+
+  The rules that decide what counts as duplicate, oversized or lapsed look
+  sound, and the totals match what the pipeline published. The 2 negative open
+  lines (−211 in total) make no practical difference.
+
+  What I'd change
+
+  - Add the stale amount to the message so the figures add up, for example:
+    "…1.01M is for customers with no sales so far in 2012, and 967K is 6+ months
+    old. Only 33.7K is recent and unflagged."
+  - Trigger the warning when the non-recent share (everything except recent) is
+    above 25%, so that Asia and Pacific are flagged too.
+  - Optionally, show it as a watch item rather than critical when the region's
+    book is small, for example under 50K.
+
+  Want me to make the first two changes, and the third as well?
+
+> yes please
+
+  Searched for 2 patterns, read 3 files (ctrl+o to expand)
+
+● Now I'll make the changes: add a "not recent" share to the summary, change the
+  trigger and severity, and reword the message.
+
+● Update(dashboard\src\data\metrics.js)
+  ⎿  Added 2 lines
+      501      unflagged: total - flagged,
+      502      stale: amountOf("stale"),
+      503      recent: amountOf("recent"),
+      504 +    /** Share of the book that is flagged or stale, i.e. every
+          +thing except recent unflagged lines. */                       
+      505 +    notRecentShare: ratio(total - amountOf("recent"), total), 
+      506      duplicateOrOversized: amountOf("duplicate") + amountOf("ov
+           ersized"),
+      507      lapsed: amountOf("lapsed"),
+      508    };
+
+● Update(dashboard\src\App.jsx)
+  ⎿  Added 2 lines, removed 1 line
+      949 
+      950  /** Thresholds for the attention list (shares of the relevant 
+           total). */
+      951  const LOST_CUSTOMER_SALES_SHARE = 0.05; // lost customers' pri
+           or-year sales above this share of prior-year sales
+      952 -const FLAGGED_ORDER_SHARE = 0.25; // flagged part of the open 
+          -order book                                                    
+      952 +const NOT_RECENT_ORDER_SHARE = 0.25; // open order book that i
+          +s flagged or stale (anything but recent)                      
+      953 +const MATERIAL_OPEN_BOOK = 50_000; // smaller open order books
+          + are a watch item, not critical                               
+      954  const AR_OVERDUE_SHARE = 0.05; // receivables overdue 31+ days
+      955  const SLOW_INVENTORY_SHARE = 0.3; // inventory value turning u
+           nder SLOW_MOVER_MAX_TURNS a year
+      956 
+
+● Update(dashboard\src\App.jsx)
+  ⎿  Added 3 lines, removed 3 lines
+      1031      s: status(k.opexVsBudget, { higherIsBetter: false }),
+      1032      text: `Operating expenses are ${pct(k.opexVsBudget)} vs b
+            udget${opexAccounts[0]?.variance > 0 && region === ALL ? `. T
+            he largest overspend is ${opexAccounts[0].account} at ${money
+            (opexAccounts[0].variance)}` : ""}.`,
+      1033    });
+      1034 -  if (open.total > 0 && open.flaggedShare > FLAGGED_ORDER_SHA
+           -RE) {                                                        
+      1034 +  if (open.total > 0 && open.notRecentShare > NOT_RECENT_ORDE
+           +R_SHARE) {                                                   
+      1035      out.push({
+      1036 -      s: STATUS.critical,                                    
+      1037 -      text: `Open order book: ${money(open.total)} reported, 
+           -but ${money(open.duplicateOrOversized)} is duplicate copies o
+           -r lines larger than the item has ever invoiced, and ${money(o
+           -pen.lapsed)} is for customers with no sales in ${latest.slice
+           -(0, 4)}. Only ${money(open.recent)} is recent and unflagged. 
+           -Review before using it as a sales pipeline.`,                
+      1036 +      s: open.total >= MATERIAL_OPEN_BOOK ? STATUS.critical :
+           + STATUS.watch,                                               
+      1037 +      text: `Open order book: ${money(open.total)} reported, 
+           +but ${money(open.duplicateOrOversized)} is duplicate copies o
+           +r lines larger than the item has ever invoiced, ${money(open.
+           +lapsed)} is for customers with no sales so far in ${latest.sl
+           +ice(0, 4)}, and ${money(open.stale)} is ${STALE_ORDER_MONTHS}
+           ++ months old. Only ${money(open.recent)} is recent and unflag
+           +ged. Review before using it as a sales pipeline.`,           
+      1038      });
+      1039    }
+      1040    out.push({
+
+● Update(dashboard\src\data\integrity.test.js)
+  ⎿  Added 3 lines
+      240      expect(open.total).toBeCloseTo(sum(open.layers.map((l) =>
+           l.amount)), 6);
+      241      expect(open.flagged + open.unflagged).toBeCloseTo(open.tot
+           al, 6);
+      242      expect(open.flagged).toBeCloseTo(open.duplicateOrOversized
+            + open.lapsed, 6);
+      243 +    // The attention item quotes these four parts; they must a
+          +dd back to the reported total.                                
+      244 +    expect(open.duplicateOrOversized + open.lapsed + open.stal
+          +e + open.recent).toBeCloseTo(open.total, 6);                  
+      245 +    expect(open.notRecentShare).toBeCloseTo((open.total - open
+          +.recent) / open.total, 9);                                    
+      246      for (const region of allRegions) {
+      247        const book = openOrderBook(data, region);
+      248        expect(openOrderSummary(data, region).total).toBeCloseTo
+           (sum(book.map((r) => r.amount)), 6);
+
+● The message now uses STALE_ORDER_MONTHS, so I'll check that App.jsx imports
+  it, then run the checks.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● It isn't imported, so I'll add it.
+
+● Update(dashboard\src\App.jsx)
+  ⎿  Added 1 line
+      3  import {
+      4    ALL,
+      5    SLOW_MOVER_MAX_TURNS,
+      6 +  STALE_ORDER_MONTHS,                                           
+      7    OPEN_LAYERS,
+      8    actualPeriods,
+      9    comparisonWindow,
+
+  Searched for 1 pattern, ran 1 shell command (ctrl+o to expand)
+
+● I've made all three changes. The 43 dashboard tests pass, the production build
+  succeeds and Prettier finds no formatting problems.
+
+  1. The message now adds up. It includes the stale amount, and "no sales in
+  2012" now says "no sales so far in 2012". With all regions selected it now
+  reads:
+
+  ▎ Open order book: 6.04M reported, but 4.03M is duplicate copies or lines
+  ▎ larger than the item has ever invoiced, 1.01M is for customers with no sales
+  ▎ so far in 2012, and 967K is 6+ months old. Only 33.7K is recent and
+  ▎ unflagged. Review before using it as a sales pipeline.
+
+  2. Stale lines now count towards the trigger. The warning appears when more
+  than 25% of the book is anything other than recent and unflagged. Before, only
+  duplicate, oversized and lapsed lines counted. I added this "not recent"
+  share to openOrderSummary in metrics.js (dashboard/src/data/metrics.js#L506).
+
+  3. A minimum size for critical. Books under 50K now show as a watch item
+  rather than critical (MATERIAL_OPEN_BOOK in App.jsx (dashboard/src/App.jsx)).
+
+  What each region filter now shows, based on the published data:
+
+  ┌─────────────┬───────────┬────────────┬────────────┬────────────┐
+  │  Selection  │ Open book │ Not recent │   Before   │    Now     │
+  ├─────────────┼───────────┼────────────┼────────────┼────────────┤
+  │ All regions │ 6.04M     │ 99%        │ Critical   │ Critical   │
+  ├─────────────┼───────────┼────────────┼────────────┼────────────┤
+  │ Europe      │ 5.22M     │ 100%       │ Critical   │ Critical   │
+  ├─────────────┼───────────┼────────────┼────────────┼────────────┤
+  │ Americas    │ 638K      │ 95%        │ Critical   │ Critical   │
+  ├─────────────┼───────────┼────────────┼────────────┼────────────┤
+  │ Asia        │ 160K      │ 100%       │ No warning │ Critical   │
+  ├─────────────┼───────────┼────────────┼────────────┼────────────┤
+  │ Africa      │ 17.7K     │ 100%       │ Critical   │ Watch      │
+  ├─────────────┼───────────┼────────────┼────────────┼────────────┤
+  │ Pacific     │ 11.1K     │ 100%       │ No warning │ Watch      │
+  ├─────────────┼───────────┼────────────┼────────────┼────────────┤
+  │ Middle East │ 1         │ 0%         │ No warning │ No warning │
+  └─────────────┴───────────┴────────────┴────────────┴────────────┘
+
+  I also added a test check that the four amounts in the message
+  (duplicate/oversized, lapsed, stale and recent) add back to the reported
+  total, so the message can't stop adding up again without a test failing.
+
+  Your dev server should pick up the change automatically; if it doesn't,
+  refresh the page. None of this is committed yet, and the copied-month removal
+  from earlier is still uncommitted too. Do you want me to commit both and push
+  them to the Takehome repo?
+
+> Can we change the colour legend for Receivables Ageing, Inventory Value by
+  stock-turn band and also Open order book by order month
+  Read 1 file, ran 1 shell command (ctrl+o to expand)
+
+● All three charts currently use blue shades, so the concerning end of each
+  scale, like the 60+ day receivables, doesn't stand out. I'm going to switch
+  them to a palette that makes the bad end visible. · summary
+
+● Answered Claude's questions:
+  ⎿  · What colour scheme should the three charts (Receivables ageing, Inventory
+     by stock-turn band, Open order book) use instead of shades of blue? →
+     Traffic light (Recommended)
+
+● I'll use the traffic-light scheme. First I'll check how each chart component
+  accepts colours.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● I'm setting up colour bands for receivables, inventory turns and open orders,
+  and I'll add a legend for the inventory chart since it lacks one. · summary
+
+● Update(dashboard\src\theme.js)
+  ⎿  Added 29 lines, removed 4 lines
+       74  }
+       75 
+       76  /**
+       77 - * Open order layers are ordered from most to least doubtful, 
+          -so they use one sequential                                    
+       78 - * hue (ordinal ramp): the most doubtful layer is the most pro
+          -minent step in each mode.                                     
+       77 + * Traffic-light ramp for "healthy -> at risk" breakdowns (rec
+          +eivables ageing, stock-turn                                   
+       78 + * bands, open order layers). Built on the status colours so i
+          +t matches the attention list.                                 
+       79 + * `text` is the label colour for text drawn on the fill.     
+       80   */
+       81 +export function riskColors(t) {                               
+       82 +  const dark = t === THEMES.dark;                             
+       83 +  return {                                                    
+       84 +    worst: { color: dark ? "#b83233" : "#a3292a", text: "#ffff
+          +ff" },                                                        
+       85 +    bad: { color: t.critical, text: "#ffffff" },              
+       86 +    poor: { color: t.serious, text: "#0b0b0b" },              
+       87 +    fair: { color: t.warning, text: "#0b0b0b" },              
+       88 +    good: { color: t.good, text: "#0b0b0b" },                 
+       89 +    neutral: { color: t.axis, text: "#0b0b0b" },              
+       90 +  };                                                          
+       91 +}                                                             
+       92 +                                                              
+       93 +/** Open order layers run from most to least doubtful: dark re
+          +d (duplicate) to green (recent). */                           
+       94  export function openLayerColors(t, layerKeys) {
+       81 -  const steps = [5, 4, 3, 1, 0]; // ordinal indices; the ramp 
+          -is stepped separately for dark mode                           
+       82 -  return Object.fromEntries(layerKeys.map((k, i) => [k, { colo
+          -r: t.ordinal[steps[i]] }]));                                  
+       95 +  const r = riskColors(t);                                    
+       96 +  const steps = [r.worst, r.bad, r.poor, r.fair, r.good];     
+       97 +  return Object.fromEntries(layerKeys.map((k, i) => [k, { colo
+          +r: steps[i].color }]));                                       
+       98  }
+       99 +                                                              
+      100 +/** Stock-turn bands: slow movers red, fast movers green, uncl
+          +assified grey. */                                             
+      101 +export function turnBandColor(t, band) {                      
+      102 +  const r = riskColors(t);                                    
+      103 +  if (band === "Unclassified") return r.neutral.color;        
+      104 +  if (band.startsWith("Under")) return r.bad.color;           
+      105 +  if (band.startsWith("3")) return r.poor.color;              
+      106 +  if (band.startsWith("6")) return r.fair.color;              
+      107 +  return r.good.color;                                        
+      108 +}                                                             
+
+● Update(dashboard\src\App.jsx)
+  ⎿  Added 1 line, removed 1 line
+      32    trendByRegion,
+      33  } from "./data/metrics.js";
+      34  import { STATUS, money, pct, percentDiff, full, status } from "
+          ./format.js";
+      35 -import { openLayerColors, regionColors, useTheme } from "./them
+         -e.js";                                                         
+      35 +import { openLayerColors, regionColors, riskColors, turnBandCol
+         +or, useTheme } from "./theme.js";                              
+      36  import { Card, Delta, InlineBar, StatTile, StatusChip } from ".
+          /components/ui.jsx";
+      37  import { SalesRepPanel } from "./components/SalesReps.jsx";
+      38  import { ProductDrillPanel } from "./components/ProductDrill.js
+          x";
+
+● Update(dashboard\src\App.jsx)
+  ⎿  Added 4 lines, removed 4 lines
+      761            <SegmentedBar
+      762              total={ar.open}
+      763              parts={[
+      764 -              { name: "Current", value: ar.current, color: t.o
+          -rdinal[1], textColor: "#0b0b0b" },                            
+      765 -              { name: "1–30 days", value: ar.d1_30, color: t.o
+          -rdinal[2], textColor: "#ffffff" },                            
+      766 -              { name: "31–60 days", value: ar.d31_60, color: t
+          -.ordinal[3], textColor: "#ffffff" },                          
+      767 -              { name: "60+ days", value: ar.d60_plus, color: t
+          -.ordinal[5], textColor: "#ffffff" },                          
+      764 +              { name: "Current", value: ar.current, color: ris
+          +k.good.color, textColor: risk.good.text },                    
+      765 +              { name: "1–30 days", value: ar.d1_30, color: ris
+          +k.fair.color, textColor: risk.fair.text },                    
+      766 +              { name: "31–60 days", value: ar.d31_60, color: r
+          +isk.poor.color, textColor: risk.poor.text },                  
+      767 +              { name: "60+ days", value: ar.d60_plus, color: r
+          +isk.bad.color, textColor: risk.bad.text },                    
+      768              ]}
+      769            />
+      770            <h3>Largest balances overdue 31+ days</h3>
+
+● Update(dashboard\src\App.jsx)
+  ⎿  Added 15 lines, removed 1 line
+      799              rows={inv.bands}
+      800              x="band"
+      801              y="stock_value"
+      802 -            color={t.series1}                                 
+      802 +            color={inv.bands.map((b) => turnBandColor(t, b.ban
+          +d))}                                                          
+      803              height={220}
+      804              labelFormat={(v) => money(v)}
+      805              tooltipRows={(p) => [
+     ...
+      809                ["Items", p.items],
+      810              ]}
+      811            />
+      812 +          <div className="seg-legend">                        
+      813 +            {[                                                
+      814 +              [`Under ${SLOW_MOVER_MAX_TURNS} turns (slow move
+          +rs)`, risk.bad],                                              
+      815 +              ["3–6", risk.poor],                             
+      816 +              ["6–12", risk.fair],                            
+      817 +              ["12+", risk.good],                             
+      818 +              ...(inv.bands.some((b) => b.band === "Unclassifi
+          +ed") ? [["Unclassified", risk.neutral]] : []),                
+      819 +            ].map(([name, c]) => (                            
+      820 +              <span key={name}>                               
+      821 +                <span className="sw" style={{ background: c.co
+          +lor }} />                                                     
+      822 +                {name}                                        
+      823 +              </span>                                         
+      824 +            ))}                                               
+      825 +          </div>                                              
+      826            <h3>Slow movers (under {SLOW_MOVER_MAX_TURNS} turns
+           a year) by stock value</h3>
+      827            <table className="tbl tbl-tight">
+      828              <thead>
+
+● Now I'll define risk next to the existing layerColors.
+
+  Read 1 file (ctrl+o to expand)
+
+● Update(dashboard\src\App.jsx)
+  ⎿  Added 1 line
+      204    };
+      205    const layerKeys = OPEN_LAYERS.map((l) => l.key);
+      206    const layerColors = openLayerColors(t, layerKeys);
+      207 +  const risk = riskColors(t);                                 
+      208    const layerLabels = Object.fromEntries(OPEN_LAYERS.map((l) =
+           > [l.key, l.label]));
+      209    const cust = customerSummary(customers, k.sales, k.pySales);
+      210    const attention = buildAttention({
+
+  Ran 1 shell command (ctrl+o to expand)
+
+> For Receivables Ageing can you also please add in a column for the 0-30 dasy
+  to highlight the total receivables so its clear and auditable easily
+
+● Colours done; tests and build pass. Now adding the 0–30 days column to the
+  receivables table.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Update(dashboard\src\App.jsx)
+  ⎿  Added 13 lines, removed 2 lines
+      773              <thead>
+      774                <tr>
+      775                  <th>Customer</th>
+      776 -                <th className="num">Open balance</th>         
+      776 +                <th className="num">0–30 days</th>            
+      777                  <th className="num">31–60 days</th>
+      778                  <th className="num">60+ days</th>
+      779 +                <th className="num">Open balance</th>         
+      780                </tr>
+      781              </thead>
+      782              <tbody>
+      783                {ar.mostOverdue.map((r) => (
+      784                  <tr key={r.ar_account}>
+      785                    <td>{r.name}</td>
+      785 -                  <td className="num">{money(r.open)}</td>    
+      786 +                  <td className="num">{money(r.current + r.d1_
+          +30)}</td>                                                     
+      787                    <td className="num">{money(r.d31_60)}</td>
+      788                    <td className="num">{money(r.d60_plus)}</td>
+      789 +                  <td className="num">{money(r.open)}</td>    
+      790                  </tr>
+      791                ))}
+      792              </tbody>
+      793 +            <tfoot>                                           
+      794 +              <tr>                                            
+      795 +                <th>All customers</th>                        
+      796 +                <th className="num">{money(ar.current + ar.d1_
+          +30)}</th>                                                     
+      797 +                <th className="num">{money(ar.d31_60)}</th>   
+      798 +                <th className="num">{money(ar.d60_plus)}</th> 
+      799 +                <th className="num">{money(ar.open)}</th>     
+      800 +              </tr>                                           
+      801 +            </tfoot>                                          
+      802            </table>
+      803          </Card>
+      804 
+
+  Searched for 1 pattern (ctrl+o to expand)
+
+● Update(dashboard\src\data\integrity.test.js)
+  ⎿  Added 3 lines
+      222      expect(ar.open).toBeCloseTo(sum(data.ar_accounts.map((r) =
+           > r.open)), 6);
+      223      expect(ar.overdue31).toBeCloseTo(sum(data.ar_accounts.map(
+           (r) => r.d31_60 + r.d60_plus)), 6);
+      224      expect(ar.mostOverdue).toHaveLength(5);
+      225 +    // The table's columns (0–30, 31–60, 60+) must add across 
+          +to the open balance, in total and per customer.               
+      226 +    expect(ar.current + ar.d1_30 + ar.d31_60 + ar.d60_plus).to
+          +BeCloseTo(ar.open, 2);                                        
+      227 +    for (const r of ar.mostOverdue) expect(r.current + r.d1_30
+          + + r.d31_60 + r.d60_plus).toBeCloseTo(r.open, 2);             
+      228    });
+      229 
+      230    it("inventorySummary: bands keep the total; slow = under 3 t
+           urns", () => {
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Footer cells would pick up the header styling: small grey text that sticks to
+  the top of the table. I'll give the total row its own style.
+
+  Read 1 file (ctrl+o to expand)
+
+● Update(dashboard\src\styles.css)
+  ⎿  Added 12 lines
+      329  .tbl tbody tr:hover {
+      330    background: var(--wash);
+      331  }
+      332 +/* Total row: reads as a figure, not a header, and stays at th
+          +e bottom. */                                                  
+      333 +.tbl tfoot th {                                               
+      334 +  position: static;                                           
+      335 +  color: var(--ink);                                          
+      336 +  font-size: inherit;                                         
+      337 +  font-weight: 700;                                           
+      338 +  border-top: 2px solid var(--axis);                          
+      339 +  border-bottom: none;                                        
+      340 +}                                                             
+      341 +.tbl tfoot th.num {                                           
+      342 +  text-align: right;                                          
+      343 +}                                                             
+      344  .row-on {
+      345    background: var(--wash);
+      346  }
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● I've recoloured all three charts in traffic-light colours and added the 0–30
+  days column and a total row to the receivables table. The 43 dashboard tests
+  pass, the build succeeds and Prettier finds no formatting problems.
+
+  Colours
+
+  All three charts now run green for healthy, then amber and orange, then red
+  for the worst. These are the dashboard's existing status colours, so they
+  match the attention list. Dark mode uses its own versions.
+
+  ┌─────────────────┬─────────┬────────┬─────────┬──────────────┬───────────┐
+  │      Chart      │  Green  │ Amber  │ Orange  │     Red      │ Dark red  │
+  ├─────────────────┼─────────┼────────┼─────────┼──────────────┼───────────┤
+  │ Receivables     │ Current │ 1–30   │ 31–60   │ 60+ days     │           │
+  │ ageing          │         │ days   │ days    │              │           │
+  ├─────────────────┼─────────┼────────┼─────────┼──────────────┼───────────┤
+  │ Inventory by    │ 12+     │        │         │ Under 3      │           │
+  │ stock-turn band │ turns   │ 6–12   │ 3–6     │ (slow        │           │
+  │                 │         │        │         │ movers)      │           │
+  ├─────────────────┼─────────┼────────┼─────────┼──────────────┼───────────┤
+  │ Open order book │ Recent  │ Stale  │ Lapsed  │ Oversized    │ Duplicate │
+  └─────────────────┴─────────┴────────┴─────────┴──────────────┴───────────┘
+
+  - Inventory: the chart had no legend because every column was the same blue,
+    so I added one below it. Unclassified stock would show in grey, but there
+    isn't any in the current data.
+  - Open order book: the swatches in the table below the chart pick up the new
+    colours too. When the chart is split by region, it keeps the region colours.
+  - Where the code is: the colours are defined in riskColors in theme.js
+    (dashboard/src/theme.js), so all three charts change together if you adjust
+    them.
+
+  Receivables table (App.jsx (dashboard/src/App.jsx), "Largest balances overdue
+  31+ days")
+
+  - New 0–30 days column: current plus 1–30 days, combined. The bar chart above
+    still shows those two separately.
+  - Column order: now 0–30 days | 31–60 days | 60+ days | Open balance, so each
+    row reads left to right and adds up to the balance.
+  - New "All customers" total row: shows the whole receivables book, not just
+    the 5 customers listed. From the current data it reads 815,322 | 29,678 |
+    18,907 | 863,907, and the three buckets add to the open balance exactly.
+  - Styling: the total row is bold with a rule above it, so it reads as a total
+    rather than a header.
+  - Test: I added a check that the three buckets add up to the open balance,
+    both overall and for each listed customer. If the data ever stops
+    reconciling, the test fails.
+
+  Refresh the dashboard to see the changes. None of the changes since the push
+  are committed yet. That's the copied-month removal, the open-order warning,
+  the colours and this table. Do you want me to commit them and push to the
+  Takehome repo?
+
+> Can you also please validate why Patient has -371 for 60+ days recivables
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Patient's -370.88 is in the published data. I'll trace it back to the source
+  CSV to see whether it starts there or comes from the ETL.
+
+  Searched for 1 pattern, ran 1 shell command (ctrl+o to expand)
+
+● Patient's -370.88 in the 60+ days column comes straight from the source data.
+  The pipeline didn't create it and hasn't altered it.
+
+  Tracing it back
+
+  ┌───────────────────┬───────────┬────────┬──────────┬─────────┬───────────┐
+  │      Source       │  Current  │  1–30  │  31–60   │   60+   │   Open    │
+  │                   │           │        │          │         │  balance  │
+  ├───────────────────┼───────────┼────────┼──────────┼─────────┼───────────┤
+  │ ARSummary.csv,    │           │        │          │         │           │
+  │ line 40 (account  │ 38,398.90 │ 906.72 │ 5,589.72 │ −370.88 │ 44,524.46 │
+  │ 49740)            │           │        │          │         │           │
+  ├───────────────────┼───────────┼────────┼──────────┼─────────┼───────────┤
+  │ ARSummary-1.csv,  │           │        │          │         │           │
+  │ lines             │ 38,398.90 │ 906.72 │ 5,589.72 │ −370.88 │           │
+  │ 40/113/186/259    │           │        │          │         │           │
+  ├───────────────────┼───────────┼────────┼──────────┼─────────┼───────────┤
+  │ Published         │           │        │          │         │           │
+  │ ar_accounts.json  │ 38,398.90 │ 906.72 │ 5,589.72 │ −370.88 │ 44,524.46 │
+  │ (Patient)         │           │        │          │         │           │
+  └───────────────────┴───────────┴────────┴──────────┴─────────┴───────────┘
+
+  - The two source receivables files agree. Check V10.ar_ageing_matches_summary
+    confirms they match for every account to within one cent
+    (validate.py:494-513 (etl/validate.py#L494-L513)).
+  - The buckets add up: 38,398.90 + 906.72 + 5,589.72 − 370.88 = 44,524.46,
+    which equals AROpen. Check V10 also confirms this for every account.
+  - The account mapping is correct. Customer 10021673 (Patient) maps to
+    receivables account 49740 in CustomerMap.csv.
+
+  Why the number is negative
+
+  A negative ageing bucket is almost always a credit sitting on the account: an
+  overpayment, unapplied cash, or a credit note older than 60 days that hasn't
+  yet been matched to an invoice. The source doesn't say which, so that part is
+  an inference, but it's the standard explanation, and the account still nets to
+  a positive balance overall.
+
+  Patient isn't the only one: 29 of the 73 receivables accounts have at least
+  one negative bucket.
+
+  ┌─────────────┬────────────────────────────┬──────────────────────────────┐
+  │   Bucket    │ Accounts with a negative   │    Total of the negatives    │
+  │             │           amount           │                              │
+  ├─────────────┼────────────────────────────┼──────────────────────────────┤
+  │ 1–30 days   │ 11                         │ −9,624.56                    │
+  ├─────────────┼────────────────────────────┼──────────────────────────────┤
+  │ 31–60 days  │ 9                          │ −4,351.79                    │
+  ├─────────────┼────────────────────────────┼──────────────────────────────┤
+  │ 60+ days    │ 14                         │ −3,903.15                    │
+  ├─────────────┼────────────────────────────┼──────────────────────────────┤
+  │ Open        │ 8                          │ −1,817 (accounts fully in    │
+  │ balance     │                            │ credit)                      │
+  └─────────────┴────────────────────────────┴──────────────────────────────┘
+
+  How this affects the dashboard
+
+  The overdue figures are net of credits. The headline "overdue 31+ days" figure
+  (48,585) has 8,255 of credits in the 31–60 and 60+ buckets subtracted from
+  it. Counting only amounts owed, overdue 31+ is about 56,840. Patient's overdue
+  31+ shows as 5,218.84 (5,589.72 − 370.88), not 5,589.72.
+
+  Netting matches how the source ledger reports balances, so it isn't wrong. But
+  a reviewer can see a negative "overdue" amount without any explanation on the
+  dashboard.
+
+  I can add a note under the receivables table explaining negative amounts, and
+  optionally show overdue 31+ both net and gross of credits. Want me to do the
+  note only, or both?
+> Can you please add a disclaimer in the box to explain negative numbers
+
+  Searched for 1 pattern, read 1 file (ctrl+o to expand)
+
+● I'll make the note use the live figures (how many accounts have credits, and
+  how much of the overdue figure they offset), so it stays correct if the data
+  changes.
+
+● Update(dashboard\src\data\metrics.js)
+  ⎿  Added 4 lines
+      439      d60_plus: sum("d60_plus"),
+      440      overdue31: overdue31Total,
+      441      overdue31Share: ratio(overdue31Total, open),
+      442 +    /** Accounts with a credit (negative amount) in any ageing
+          + bucket, and the credits netted out of overdue 31+. */        
+      443 +    creditAccounts: arAccounts.filter((r) => Math.min(r.curren
+          +t, r.d1_30, r.d31_60, r.d60_plus) < 0).length,                
+      444 +    accounts: arAccounts.length,                              
+      445 +    credits31: preciseSum(arAccounts.flatMap((r) => [r.d31_60,
+          + r.d60_plus]).filter((v) => v < 0)),                          
+      446      mostOverdue: [...arAccounts].sort((a, b) => overdue31(b) -
+            overdue31(a)).slice(0, 5),
+      447    };
+      448  }
+
+● Update(dashboard\src\App.jsx)
+  ⎿  Added 8 lines
+      800                </tr>
+      801              </tfoot>
+      802            </table>
+      803 +          {ar.creditAccounts > 0 && (                         
+      804 +            <p className="muted small">                       
+      805 +              <b>Negative amounts are credits</b>, such as ove
+          +rpayments, unapplied cash or credit notes not yet matched     
+      806 +              to an invoice, aged by date like any other item.
+          + They come straight from the source AR tables and are         
+      807 +              netted against amounts owed: {ar.creditAccounts}
+          + of {ar.accounts} accounts have a credit in at least one      
+      808 +              bucket, and credits reduce the overdue 31+ days 
+          +figure by {money(-ar.credits31)}.                             
+      809 +            </p>                                              
+      810 +          )}                                                  
+      811          </Card>
+      812 
+      813          <Card
+
+● Update(dashboard\src\data\integrity.test.js)
+  ⎿  Added 7 lines
+      225      // The table's columns (0–30, 31–60, 60+) must add across 
+           to the open balance, in total and per customer.
+      226      expect(ar.current + ar.d1_30 + ar.d31_60 + ar.d60_plus).to
+           BeCloseTo(ar.open, 2);
+      227      for (const r of ar.mostOverdue) expect(r.current + r.d1_30
+            + r.d31_60 + r.d60_plus).toBeCloseTo(r.open, 2);
+      228 +    // Credit note figures: credits are negative and never exc
+          +eed the gross overdue amount they offset.                     
+      229 +    expect(ar.credits31).toBeLessThanOrEqual(0);              
+      230 +    expect(ar.creditAccounts).toBeLessThanOrEqual(ar.accounts)
+          +;                                                             
+      231 +    expect(ar.overdue31 - ar.credits31).toBeCloseTo(          
+      232 +      sum(data.ar_accounts.flatMap((r) => [r.d31_60, r.d60_plu
+          +s]).filter((v) => v > 0)),                                    
+      233 +      2,                                                      
+      234 +    );                                                        
+      235    });
+      236 
+      237    it("inventorySummary: bands keep the total; slow = under 3 t
+           urns", () => {
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● I've added a note under the receivables table in the Receivables ageing box.
+  The 43 dashboard tests pass, the build succeeds and Prettier finds no
+  formatting problems.
+
+  With the current data it reads:
+
+  ▎ Negative amounts are credits, such as overpayments, unapplied cash or credit
+  ▎ notes not yet matched to an invoice, aged by date like any other item. They
+  ▎ come straight from the source AR tables and are netted against amounts
+  ▎ owed: 29 of 73 accounts have a credit in at least one bucket, and credits
+  ▎ reduce the overdue 31+ days figure by 8.25K.
+
+  - The figures aren't typed in. The account count and the 8.25K come from new
+    fields in receivablesSummary (metrics.js (dashboard/src/data/metrics.js)),
+    so the note stays correct if the source data changes. The note only appears
+    when at least one account has a credit.
+  - It's styled like the dashboard's other notes: small grey text below the
+    table.
+  - New test checks: the credits are never positive, and overdue 31+ plus the
+    credits equals the gross amount actually owed (about 56.8K).
+
+  Refresh the dashboard to see it.
+
+  Everything since the push is still uncommitted: the copied-month removal, the
+  open-order warning, the colours, the receivables column and total row, and
+  this note. Do you want me to commit it all and push to the Takehome repo?
+
+> For Top 10 customers by sales Can we change the Sales vs Prior year from % to
+  raw values?
+
+  Searched for 2 patterns, read 2 files (ctrl+o to expand)
+
+● Update(dashboard\src\App.jsx)
+  ⎿  Added 1 line, removed 1 line
+      621                      </div>
+      622                    </td>
+      623                    <td className="num">
+      624 -                    <Delta value={c.changePct} text={pct(c.cha
+          -ngePct)} />                                                   
+      624 +                    <Delta value={c.change} text={`${c.change 
+          +> 0 ? "+" : ""}${money(c.change)}`} />                        
+      625                    </td>
+      626                    <td className="num">{pct(c.gmPct, 1, false)}
+           </td>
+      627                  </tr>
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● In "Top 10 customers by sales", the "Sales vs prior year" column now shows the
+  change in sales as an amount instead of a percentage. The 43 dashboard tests
+  pass, the build succeeds and Prettier finds no formatting problems.
+
+  - Format: amounts look like "+1.2M", "−350K" or "+8.4K". I added a "+" on
+    increases so the direction is clear. The dashboard's money format only marks
+    decreases, with "−".
+  - Colour: still green for up and red for down.
+  - Calculation: the change is this period's sales minus the same period last
+    year, for the region filter you've selected. A customer with no prior-year
+    sales shows their full sales as the increase.
+
+  Other tables, such as the product group and sales rep breakdowns, show both
+  formats together, for example "−350K (−12.0%)". I can switch this column to
+  that combined format if you'd like it to match. Refresh the dashboard to see
+  the change.
+
+> Can you also please change the Sales column from a blue bar to the
+  composition of total sales
+
+● Answered Claude's questions:
+  ⎿  · In 'Top 10 customers by sales', what should the Sales column show instead
+     of the single blue bar? → Share of total sales
+
+● Update(dashboard\src\App.jsx)
+  ⎿  Added 1 line, removed 1 line
+      596              <thead>
+      597                <tr>
+      598                  <th>Customer</th>
+      599 -                <th>Sales</th>                                
+      599 +                <th>Sales (share of total)</th>               
+      600                  <th className="num">Sales vs prior year</th>
+      601                  <th className="num">Gross margin %</th>
+      602                </tr>
+
+● Update(dashboard\src\App.jsx)
+  ⎿  Added 5 lines, removed 2 lines
+      612                    </td>
+      613                    <td>
+      614                      <div className="bar-cell">
+      615 +                      {/* Bar runs 0–100% of total sales in th
+          +e selection, so its length is the customer's share. */}       
+      616                        <InlineBar
+      617                          value={c.sales}
+      617 -                        max={maxCust}                         
+      618 +                        max={k.sales}                         
+      619                          color={split ? (colors[custRegion.get(
+           c.key)]?.color ?? t.series1) : t.series1}
+      620                        />
+      620 -                      <span>{money(c.sales)}</span>           
+      621 +                      <span>                                  
+      622 +                        {money(c.sales)} <span className="mute
+          +d">({pct(ratio(c.sales, k.sales), 1, false)})</span>          
+      623 +                      </span>                                 
+      624                      </div>
+      625                    </td>
+      626                    <td className="num">
+
+● Update(dashboard\src\App.jsx)
+  ⎿  Removed 1 line
+      223      worstDrivers,
+      224    });
+      225 
+      226 -  const maxCust = Math.max(...cust.top10.map((c) => c.sales), 
+          -1);                                                           
+      226    const pyRegion = primaryRegion(data.customer_month, win.py,
+           region); // where lost customers used to buy
+      227    const maxOpex = Math.max(...opexGroups.map((g) => g.actual),
+            1);
+      228    const channelRows = [...channels].sort((a, b) => b.sales - a
+           .sales);
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● ratio isn't imported into App.jsx yet, so I'll add it.
+
+● Update(dashboard\src\App.jsx)
+  ⎿  Added 1 line
+      22    openOrdersTop,
+      23    primaryRegion,
+      24    productDrivers,
+      25 +  ratio,                                                       
+      26    receivablesSummary,
+      27    reconcileView,
+      28    salesRepBreakdown,
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● In "Top 10 customers by sales", the Sales column now shows each customer's
+  share of total sales. The 43 dashboard tests pass, the build succeeds and
+  Prettier finds no formatting problems.
+
+  - The bar now runs from 0 to 100% of total sales for the selected period and
+    region filter, so its length is the customer's share. Before, the largest
+    customer always filled the bar.
+  - The label shows the amount and the share, for example "1.20M (14.2%)". The
+    share is in grey so the amount stays the main figure.
+  - The column header is now "Sales (share of total)".
+  - When the view is split by region, the bars still use the region colours.
+
+  The ten shares add up to the "% of sales" figure already in the card's
+  subtitle. Because each customer is usually a small share of total sales, the
+  bars will be much shorter than before. Refresh the dashboard to see the
+  change.
+
+> Can we explore Inventory Value by Stock-turn band now
+
+● I'll start with how the chart is built and what the inventory data contains.
+
+  Ran 2 shell commands · 1 failed (ctrl+o to expand)
+
+● Some numbers in the raw CSV are stored as text, so I'll convert them the way
+  the pipeline does and check which values are affected.
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● Turn classes check out against throughput ÷ stock; several top slow movers sit
+  at exactly 2 turns, which looks too neat, so I'm checking whether that's a
+  pattern. · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The biggest finding is that most of the inventory the dashboard flags as
+  slow-moving comes from an apparent pattern in the source data, not from
+  genuinely slow stock. Everything below was recalculated from
+  data/InventoryBalances.csv.
+
+  What the chart shows today
+
+  - Source: 836 items, 2.24M of stock at cost (units on hand × cost price).
+  - How turns are measured: each item's turn class comes from the source's
+    ClassTurns. I confirmed that for all 812 items with stock, the class matches
+    ThroughputQty ÷ StockOH, so the classes are internally consistent.
+  - Empty rows: 12 rows have \N (empty) in every number column. They're the
+    empty duplicate names that the pipeline already drops, as the README notes.
+  - "Under 3" (the slow movers): the dashboard shows 311 items worth 912K, or
+    40.8% of all stock value.
+
+  Finding 1: "Under 3" is mostly a single repeated value
+
+  237 items have ThroughputQty exactly equal to 2 × StockOH, so they all turn
+  exactly 2.0 times. No other turn value comes close:
+
+  ┌─────────────┬───────┬───────┬──────────────────────┐
+  │ Exact turns │ Items │ Value │ Share of stock value │
+  ├─────────────┼───────┼───────┼──────────────────────┤
+  │ 2.0         │ 237   │ 633K  │ 28.3%                │
+  ├─────────────┼───────┼───────┼──────────────────────┤
+  │ 4.0         │ 47    │ 96K   │ 4.3%                 │
+  ├─────────────┼───────┼───────┼──────────────────────┤
+  │ 6.0         │ 23    │ 29K   │ 1.3%                 │
+  ├─────────────┼───────┼───────┼──────────────────────┤
+  │ 8.0         │ 21    │ 19K   │ 0.8%                 │
+  └─────────────┴───────┴───────┴──────────────────────┘
+
+  That's 69% of the "slow mover" value. It includes 7 of the 10 largest slow
+  movers (Bravo Canned Tomatos, Fabulous Mango Drink, Landslide Peanut Butter,
+  Pearl Chardonnay and others), which all show exactly 6 months' cover. A real
+  stock-turn distribution doesn't pile up on one exact ratio like this. It looks
+  like throughput was filled in as "2 × stock" where the real figure was
+  missing. I can't prove that from the data, but it should be raised as a data
+  question rather than reported as a slow-stock problem.
+
+  Finding 2: Without that value, the genuine slow stock is much smaller
+
+  ┌───────────────────────────────────────────────┬───────┬───────┬───────┐
+  │                                               │ Items │ Value │ Share │
+  ├───────────────────────────────────────────────┼───────┼───────┼───────┤
+  │ Reported "Under 3"                            │ 311   │ 912K  │ 40.8% │
+  ├───────────────────────────────────────────────┼───────┼───────┼───────┤
+  │ Exactly 2.0 (suspect)                         │ 237   │ 633K  │ 28.3% │
+  ├───────────────────────────────────────────────┼───────┼───────┼───────┤
+  │ Other items under 3 turns                     │ 74    │ 279K  │ 12.5% │
+  ├───────────────────────────────────────────────┼───────┼───────┼───────┤
+  │ of which under 1 turn (over 12 months' cover) │ 50    │ 244K  │ 10.9% │
+  ├───────────────────────────────────────────────┼───────┼───────┼───────┤
+  │ of which zero throughput (dead stock)         │ 10    │ 7K    │ 0.3%  │
+  └───────────────────────────────────────────────┴───────┴───────┴───────┘
+
+  The real problem items are few and specific:
+
+  ┌────────────────────────────────┬───────┬─────────────────┐
+  │              Item              │ Value │ Months of cover │
+  ├────────────────────────────────┼───────┼─────────────────┤
+  │ Club Low Fat String Cheese     │ 66K   │ 120             │
+  ├────────────────────────────────┼───────┼─────────────────┤
+  │ Excellent Berry Juice          │ 19K   │ 165             │
+  ├────────────────────────────────┼───────┼─────────────────┤
+  │ Tell Tale New Potatos          │ 17K   │ 184             │
+  ├────────────────────────────────┼───────┼─────────────────┤
+  │ Big Time Frozen Chicken Thighs │ 22K   │ 56              │
+  └────────────────────────────────┴───────┴─────────────────┘
+
+  26 slow items hold more than 2 years of cover, worth 217K.
+
+  Finding 3: Value is concentrated, and much of it is fast-moving
+
+  - Concentration: 42 items (5%) hold half of all stock value, and 134 hold 80%.
+  - Fast movers: 39.7% of the value turns 12 or more times, and the 24–48 band
+    alone holds 22%. Once the suspect 2.0 group is set aside, the inventory
+    looks much healthier than the chart suggests.
+
+  Finding 4: "Turns a year" is an assumption
+
+  The dashboard labels turns as "a year", but the source never says what period
+  ThroughputQty covers, and the snapshot has no date (the README already lists
+  the missing as-of date as a gap). The months-of-cover figures above depend on
+  the same assumption.
+
+  What I'd suggest changing
+
+  1. Pipeline check: add a pipeline warning (like the existing V12 and V13
+     checks) for items where throughput is exactly 2 × stock, so it appears in
+     the data-quality card.
+  2. Chart: split the "Under 3" column into Under 1, 1–2, Exactly 2 (suspect)
+     and 2–3, with the suspect group shaded or hatched. The 40.8% headline then
+     becomes about 12.5% genuinely slow, plus 28.3% to confirm with the
+     business.
+  3. Slow-movers table: rank it by months of cover rather than value, and leave
+     out the exactly-2.0 items, so it lists the real problem stock such as
+     String Cheese and Berry Juice.
+  4. Wording: change "turns a year" to "turns (throughput ÷ stock)", with a note
+     that the throughput period isn't stated.
+
+  Want me to make any of these changes?
+> Yes please
+
+● I'll make all four changes: the pipeline check, the split chart, the re-ranked
+  slow-movers table and the wording. First I'll read every place the inventory
+  data passes through.
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● I need to decide how to rank the slow-movers table. Ranking purely by months
+  of cover could put tiny zero-throughput items at the top, so I'll check what
+  that ordering would look like first.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Ranking by months of cover would bury the table in zero-throughput items, so
+  I'll rank by value held beyond 12 months of cover instead (String Cheese about
+  60K) and keep months of cover as its own column. · summary
+
+● Write(etl\inventory.py)
+  ⎿  Wrote 69 lines to etl\inventory.py
+       1 """Inventory: stock-turn bands, slow movers, and the suspect "ex
+         actly 2 turns" pattern.
+       2
+       3 Turns are ThroughputQty / StockOH.  Validation confirmed this ma
+         tches the source's
+       4 ClassTurns band for every item with stock, so computing it lets
+         the slow end be split
+       5 more finely than the source's 3-turn-wide classes.
+       6
+       7 The source does not say what period ThroughputQty covers.  Month
+     … +63 lines (~3 KB) (ctrl+o to expand)
+
+● Update(etl\transform.py)
+  ⎿  Added 23 lines, removed 16 lines
+      388 
+      389 
+      390  def build_inventory(t: Dict[str, pd.DataFrame]) -> Dict[str, p
+           d.DataFrame]:
+      391 -    inv = t["InventoryBalances"].copy()                       
+      392 -    inv["stock_value"] = inv["StockOH"] * inv["CostPrice"]    
+      393 -    inv["turns_class"] = inv["ClassTurns"].fillna("Unclassifie
+          -d")                                                           
+      394 -    # numeric lower bound of the turns band, used for sorting 
+          -/ slow-mover flag                                             
+      395 -    inv["turns_floor"] = pd.to_numeric(inv["turns_class"].str.
+          -extract(r"^(\d+)")[0], errors="coerce")                       
+      396 -    by_class = _agg(                                          
+      391 +    """Stock value by turn band (suspect 'exactly 2' items in 
+          +their own band) and the worst slow movers.                    
+      392 +                                                              
+      393 +    See etl/inventory.py for the band rules and why the suspec
+          +t items are kept apart.                                       
+      394 +    """                                                       
+      395 +    inv = classify_inventory(t["InventoryBalances"])          
+      396 +    by_band = _agg(                                           
+      397          inv,
+      398 -        ["turns_class", "turns_floor"],                       
+      399 -        dict(items=("Line Desc 1", "size"), stock_units=("Stoc
+          -kOH", "sum"), stock_value=("stock_value", "sum")),            
+      398 +        ["band", "band_order"],                               
+      399 +        dict(                                                 
+      400 +            items=("Line Desc 1", "size"),                    
+      401 +            stock_units=("StockOH", "sum"),                   
+      402 +            stock_value=("stock_value", "sum"),               
+      403 +            slow_value=("stock_value", lambda v: v[inv.loc[v.i
+          +ndex, "is_slow"]].sum()),                                     
+      404 +            value_beyond_12m=("value_beyond_12m", "sum"),     
+      405 +        ),                                                    
+      406      )
+      401 -    by_class = by_class.sort_values("turns_floor", na_position
+          -="last").reset_index(drop=True)                               
+      402 -    slow = inv[(inv["turns_floor"] < SLOW_MOVER_MAX_TURNS) & (
+          -inv["stock_value"] > 0)].nlargest(                            
+      403 -        SLOW_MOVERS_PUBLISHED, "stock_value"                  
+      404 -    )                                                         
+      405 -    slow = slow.rename(columns={"Line Desc 1": "item", "StockO
+          -H": "stock_units", "ThroughputQty": "throughput_qty"})[       
+      406 -        ["item", "turns_class", "stock_units", "throughput_qty
+          -", "stock_value"]                                             
+      407 -    ]                                                         
+      408 -    return {"by_class": by_class, "slow_movers": slow.reset_in
+          -dex(drop=True)}                                               
+      407 +    by_band["is_suspect"] = by_band["band"] == SUSPECT_BAND   
+      408 +    by_band = by_band.sort_values("band_order").reset_index(dr
+          +op=True)                                                      
+      409 +    # Ranked by the value a year's demand would not use up, so
+          + large, very slow lines come first                            
+      410 +    # and tiny dead lines do not crowd out material ones.     
+      411 +    slow = inv[inv["is_slow"]].sort_values(["value_beyond_12m"
+          +, "stock_value"], ascending=False)                            
+      412 +    slow = slow.head(SLOW_MOVERS_PUBLISHED).rename(           
+      413 +        columns={"Line Desc 1": "item", "StockOH": "stock_unit
+          +s", "ThroughputQty": "throughput_qty"}                        
+      414 +    )[["item", "band", "turns", "months_cover", "stock_units",
+          + "throughput_qty", "stock_value", "value_beyond_12m"]]        
+      415 +    return {"by_band": by_band, "slow_movers": slow.reset_inde
+          +x(drop=True)}                                                 
+      416 
+      417 
+      418  def build_open_orders(t: Dict[str, pd.DataFrame], customers: p
+           d.DataFrame, report: DQReport) -> Dict[str, pd.DataFrame]:
+
+● The lambda for slow value is hard to follow, so I'll replace it with a plain
+  precomputed column.
+
+● Update(etl\transform.py)
+  ⎿  Added 1 line
+      393      See etl/inventory.py for the band rules and why the suspec
+           t items are kept apart.
+      394      """
+      395      inv = classify_inventory(t["InventoryBalances"])
+      396 +    inv["slow_value"] = inv["stock_value"].where(inv["is_slow"
+          +], 0.0)                                                       
+      397      by_band = _agg(
+      398          inv,
+      399          ["band", "band_order"],
+
+● Update(etl\transform.py)
+  ⎿  Added 1 line, removed 1 line
+      401              items=("Line Desc 1", "size"),
+      402              stock_units=("StockOH", "sum"),
+      403              stock_value=("stock_value", "sum"),
+      404 -            slow_value=("stock_value", lambda v: v[inv.loc[v.i
+          -ndex, "is_slow"]].sum()),                                     
+      404 +            slow_value=("slow_value", "sum"),                 
+      405              value_beyond_12m=("value_beyond_12m", "sum"),
+      406          ),
+      407      )
+
+  Ran 1 shell command · 1 failed (ctrl+o to expand)
+
+● I was already in the project folder, so Set-Location .. went one level too
+  high. Running it again from the project folder:
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● Now the V14 check in validate.py:
+
+  Ran 3 shell commands (ctrl+o to expand)
+
+● The pipeline passes now with V14 flagged as a fifth warning, and
+  inventory_by_band publishes the suspect band separately. Next I'm moving on to
+  the dashboard. · summary
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● That stray .venv=1 was a typo on my part. It failed on its own, and the Python
+  step after it still ran. I'll confirm the rewrite went in, then update the
+  constant comment and the dashboard card.
+
+  Read 3 files, ran 1 shell command (ctrl+o to expand)
+
+● Update(dashboard\src\theme.js)
+  ⎿  Added 9 lines, removed 3 lines
+       97    return Object.fromEntries(layerKeys.map((k, i) => [k, { colo
+           r: steps[i].color }]));
+       98  }
+       99 
+      100 -/** Stock-turn bands: slow movers red, fast movers green, uncl
+          -assified grey. */                                             
+      100 +/**                                                           
+      101 + * Stock-turn bands (labels from etl/inventory.py): under 1 da
+          +rk red, 1–3 red, 3–6 orange,                                  
+      102 + * 6–12 amber, 12+ green. The suspect "exactly 2" band and "No
+          + stock" are grey: they are                                    
+      103 + * a data question, not a speed of sale.                      
+      104 + */                                                           
+      105  export function turnBandColor(t, band) {
+      106    const r = riskColors(t);
+      103 -  if (band === "Unclassified") return r.neutral.color;        
+      104 -  if (band.startsWith("Under")) return r.bad.color;           
+      107 +  if (band.startsWith("Exactly") || band === "No stock") retur
+          +n r.neutral.color;                                            
+      108 +  if (band.startsWith("Under")) return r.worst.color;         
+      109 +  if (band.startsWith("1") && !band.startsWith("12")) return r
+          +.bad.color; // "1–2"                                          
+      110 +  if (band.startsWith("2–")) return r.bad.color; // "2–3"     
+      111    if (band.startsWith("3")) return r.poor.color;
+      112    if (band.startsWith("6")) return r.fair.color;
+      113    return r.good.color;
+
+● Update(dashboard\src\App.jsx)
+  ⎿  Added 28 lines, removed 9 lines
+      815 
+      816          <Card
+      817            title="Inventory value by stock-turn band"
+      818 -          subtitle={`Undated snapshot at cost · All regions · 
+          -Not affected by filters · ${money(inv.total)} total, ${pct(inv
+          -.slowShare, 0, false)} turns under ${SLOW_MOVER_MAX_TURNS} tim
+          -es a year`}                                                   
+      818 +          subtitle={`Undated snapshot at cost · All regions · 
+          +Not affected by filters · ${money(inv.total)} total · Turns = 
+          +throughput ÷ stock`}                                          
+      819          >
+      820            <Columns
+      821              t={t}
+      822 -            rows={inv.bands}                                  
+      822 +            rows={inv.bands.filter((b) => b.stock_value !== 0)
+          +}                                                             
+      823              x="band"
+      824              y="stock_value"
+      825 -            color={inv.bands.map((b) => turnBandColor(t, b.ban
+          -d))}                                                          
+      825 +            color={inv.bands.filter((b) => b.stock_value !== 0
+          +).map((b) => turnBandColor(t, b.band))}                       
+      826              height={220}
+      827              labelFormat={(v) => money(v)}
+      828              tooltipRows={(p) => [
+      829 -              [`${p.band} turns a year`, ""],                 
+      829 +              [p.is_suspect ? "Exactly 2 turns (suspect, check
+          + V14)" : `${p.band} turns`, ""],                              
+      830                ["Stock value", money(p.stock_value)],
+      831                ["Share", pct(p.share, 0, false)],
+      832                ["Items", p.items],
+     ...
+      834            />
+      835            <div className="seg-legend">
+      836              {[
+      837 -              [`Under ${SLOW_MOVER_MAX_TURNS} turns (slow move
+          -rs)`, risk.bad],                                              
+      837 +              ["Under 1", risk.worst],                        
+      838 +              ["1–3", risk.bad],                              
+      839                ["3–6", risk.poor],
+      840                ["6–12", risk.fair],
+      841                ["12+", risk.good],
+      841 -              ...(inv.bands.some((b) => b.band === "Unclassifi
+          -ed") ? [["Unclassified", risk.neutral]] : []),                
+      842 +              ["Exactly 2 (suspect)", risk.neutral],          
+      843              ].map(([name, c]) => (
+      844                <span key={name}>
+      845                  <span className="sw" style={{ background: c.co
+           lor }} />
+     ...
+      847                </span>
+      848              ))}
+      849            </div>
+      849 -          <h3>Slow movers (under {SLOW_MOVER_MAX_TURNS} turns 
+          -a year) by stock value</h3>                                   
+      850 +          <p className="muted small">                         
+      851 +            <b>                                               
+      852 +              {money(inv.slow)} ({pct(inv.slowShare, 0, false)
+          +}) is slow-moving                                             
+      853 +            </b>{" "}                                         
+      854 +            (under {SLOW_MOVER_MAX_TURNS} turns).             
+      855 +            {inv.suspect > 0 && (                             
+      856 +              <>                                              
+      857 +                {" "}                                         
+      858 +                A further <b>{money(inv.suspect)}</b> ({pct(in
+          +v.suspectShare, 0, false)}, {inv.suspectItems} items) shows   
+      859 +                throughput of exactly 2 × stock, so every one 
+          +of those items turns exactly 2.0 times. That looks like a     
+      860 +                placeholder rather than real demand (pipeline 
+          +check V14), so it is shown in grey and not counted as         
+      861 +                slow. Confirm these items with the business.  
+      862 +              </>                                             
+      863 +            )}{" "}                                           
+      864 +            The source does not say what period throughput cov
+          +ers; months of cover below assume a year.                     
+      865 +          </p>                                                
+      866 +          <h3>Slow movers: stock beyond 12 months of cover</h3
+          +>                                                             
+      867            <table className="tbl tbl-tight">
+      868              <thead>
+      869                <tr>
+      870                  <th>Item</th>
+      871                  <th className="num">Stock value</th>
+      855 -                <th className="num">Units</th>                
+      872 +                <th className="num">Months of cover</th>      
+      873 +                <th className="num">Beyond 12 months</th>     
+      874                </tr>
+      875              </thead>
+      876              <tbody>
+     ...
+      878                  <tr key={r.item}>
+      879                    <td>{r.item}</td>
+      880                    <td className="num">{money(r.stock_value)}</
+           td>
+      863 -                  <td className="num">{full(r.stock_units)}</t
+          -d>                                                            
+      881 +                  <td className="num">{r.months_cover === null
+          + ? "No sales" : Math.round(r.months_cover)}</td>              
+      882 +                  <td className="num">{money(r.value_beyond_12
+          +m)}</td>                                                      
+      883                  </tr>
+      884                ))}
+      885              </tbody>
+
+● Update(dashboard\src\App.jsx)
+  ⎿  Added 3 lines, removed 2 lines
+      1099      text: `Receivables: ${money(ar.overdue31)} (${pct(ar.over
+            due31Share, 0, false)} of ${money(ar.open)} open) is overdue 
+            31+ days. Undated snapshot.`,
+      1100    });
+      1101    out.push({
+      1102 -    s: inv.slowShare > SLOW_INVENTORY_SHARE ? STATUS.watch : 
+           -STATUS.good,                                                 
+      1103 -    text: `Inventory: ${money(inv.slow)} (${pct(inv.slowShare
+           -, 0, false)} of ${money(inv.total)}) turns under ${SLOW_MOVER
+           -_MAX_TURNS} times a year. Undated snapshot.`,                
+      1102 +    // A suspect block (V14) is a data question to raise, so 
+           +it makes this a watch item on its own.                       
+      1103 +    s: inv.slowShare > SLOW_INVENTORY_SHARE || inv.suspect > 
+           +0 ? STATUS.watch : STATUS.good,                              
+      1104 +    text: `Inventory: ${money(inv.slow)} (${pct(inv.slowShare
+           +, 0, false)} of ${money(inv.total)}) turns under ${SLOW_MOVER
+           +_MAX_TURNS} times, with ${money(inv.beyond12m)} held beyond 1
+           +2 months of cover.${inv.suspect > 0 ? ` A further ${money(inv
+           +.suspect)} (${pct(inv.suspectShare, 0, false)}) shows through
+           +put of exactly 2 × stock; confirm it with the business.` : ""
+           +} Undated snapshot.`,                                        
+      1105    });
+      1106    const order = { critical: 0, warning: 1, good: 2, none: 3 }
+            ;
+      1107    return out.sort((a, b) => order[a.s.level] - order[b.s.leve
+            l]);
+
+● Update(dashboard\src\data\integrity.test.js)
+  ⎿  Added 17 lines, removed 4 lines
+      234      );
+      235    });
+      236 
+      237 -  it("inventorySummary: bands keep the total; slow = under 3 t
+          -urns", () => {                                                
+      238 -    const rows = data.inventory_by_class;                     
+      237 +  it("inventorySummary: bands keep the total; slow = under 3 t
+          +urns, excluding the suspect band", () => {                    
+      238 +    const rows = data.inventory_by_band;                      
+      239      const inv = inventorySummary(rows);
+      240      expect(inv.total).toBeCloseTo(sum(rows.map((r) => r.stock_
+           value)), 6);
+      241 +    expect(Math.abs(inv.total - manifest.input_control_totals.
+          +inventory_stock_value)).toBeLessThan(1);                      
+      242      expect(sum(inv.bands.map((b) => b.stock_value))).toBeClose
+           To(inv.total, 6);
+      243      expect(sum(inv.bands.map((b) => b.items))).toBe(sum(rows.m
+           ap((r) => r.items)));
+      243 -    const slow = sum(rows.filter((r) => r.turns_floor !== null
+          - && r.turns_floor < 3).map((r) => r.stock_value));            
+      244 -    expect(inv.slow).toBeCloseTo(slow, 6);                    
+      244 +    const slowBands = ["Under 1", "1–2", "2–3"];              
+      245 +    expect(inv.slow).toBeCloseTo(sum(rows.filter((r) => slowBa
+          +nds.includes(r.band)).map((r) => r.stock_value)), 6);         
+      246 +    const suspect = rows.filter((r) => r.is_suspect);         
+      247 +    expect(suspect).toHaveLength(1);                          
+      248 +    expect(suspect[0].slow_value).toBe(0);                    
+      249 +    expect(inv.suspect).toBeCloseTo(suspect[0].stock_value, 6)
+          +;                                                             
+      250 +    // Slow movers are ranked by value beyond 12 months, never
+          + include suspect items, and never exceed their stock value.   
+      251 +    const movers = data.inventory_slow_movers;                
+      252 +    for (let i = 1; i < movers.length; i++)                   
+      253 +      expect(movers[i - 1].value_beyond_12m).toBeGreaterThanOr
+          +Equal(movers[i].value_beyond_12m);                            
+      254 +    for (const m of movers) {                                 
+      255 +      expect(slowBands).toContain(m.band);                    
+      256 +      expect(m.value_beyond_12m).toBeLessThanOrEqual(m.stock_v
+          +alue + 0.01);                                                 
+      257 +    }                                                         
+      258    });
+      259 
+      260    it("openOrderSummary: layers add up to the reported total, w
+           hich equals the input total", () => {
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● full is no longer used in App.jsx, so I'll remove its import. Then I'll add a
+  Python test for the new inventory rules.
+
+  Ran 3 shell commands (ctrl+o to expand)
+
+● All of it passes. Last, I'll update the README, which still refers to the old
+  dataset name.
+
+  Read 1 file, ran 2 shell commands (ctrl+o to expand)
+
+● I've made all four changes. Everything passes:
+  - Pipeline: 302 checks passed, 5 warnings (the new one is V14), 0 failed.
+  - Tests: 16 Python tests (one new) and 43 dashboard tests.
+  - Lint and formatting: Ruff and Prettier find no problems in the code.
+  - Build: the dashboard builds.
+
+  1. New pipeline warning (V14)
+
+  - A new module, etl/inventory.py, sorts every item into a turn band, flags the
+    suspect items and calculates months of cover. Both the V14 check in
+    validate.py (etl/validate.py) and transform.py (etl/transform.py) use it, so
+    the warning and the chart always agree.
+  - V14 reports 237 items worth 633,198, which is 28.3% of stock value. The
+    warning appears in the Data quality and reconciliation card.
+
+  2. Chart split
+
+  The pipeline now publishes inventory_by_band in place of inventory_by_class.
+  Its total still reconciles to the source.
+
+  ┌─────────────────────┬───────────────────┬──────────┐
+  │        Band         │       Value       │  Colour  │
+  ├─────────────────────┼───────────────────┼──────────┤
+  │ Under 1             │ 244K              │ dark red │
+  ├─────────────────────┼───────────────────┼──────────┤
+  │ 1–2                 │ 13K               │ red      │
+  ├─────────────────────┼───────────────────┼──────────┤
+  │ Exactly 2 (suspect) │ 633K              │ grey     │
+  ├─────────────────────┼───────────────────┼──────────┤
+  │ 2–3                 │ 21K               │ red      │
+  ├─────────────────────┼───────────────────┼──────────┤
+  │ 3–6                 │ 242K              │ orange   │
+  ├─────────────────────┼───────────────────┼──────────┤
+  │ 6–12                │ 170K              │ amber    │
+  ├─────────────────────┼───────────────────┼──────────┤
+  │ 12–24 / 24–48 / 48+ │ 394K / 493K / 25K │ green    │
+  └─────────────────────┴───────────────────┴──────────┘
+
+  - The 12 items with no stock carry no value, so they're left off the chart.
+  - A note below the legend says that 279K (12%) is genuinely slow, and explains
+    why the 633K is shown in grey and not counted as slow.
+  - The inventory attention item now reports the genuine slow figure, plus the
+    value held beyond 12 months of cover. It flags the suspect block for
+    confirmation and shows as a watch item.
+
+  3. Slow-movers table, now "Stock beyond 12 months of cover"
+
+  The columns are Item | Stock value | Months of cover | Beyond 12 months,
+  ranked by value beyond 12 months. Suspect items are left out. The top 5 are
+  now:
+
+  ┌───────────────────────────┬───────────┬───────────────┬────────────────┐
+  │           Item            │  Stock    │  Months of    │   Beyond 12    │
+  │                           │   value   │     cover     │     months     │
+  ├───────────────────────────┼───────────┼───────────────┼────────────────┤
+  │ Club Low Fat String       │ 66K       │ 120           │ 60K            │
+  │ Cheese                    │           │               │                │
+  ├───────────────────────────┼───────────┼───────────────┼────────────────┤
+  │ Excellent Berry Juice     │ 19K       │ 165           │ 18K            │
+  ├───────────────────────────┼───────────┼───────────────┼────────────────┤
+  │ Big Time Frozen Chicken   │ 22K       │ 56            │ 17K            │
+  │ Thighs                    │           │               │                │
+  ├───────────────────────────┼───────────┼───────────────┼────────────────┤
+  │ Tell Tale New Potatos     │ 17K       │ 184           │ 16K            │
+  ├───────────────────────────┼───────────┼───────────────┼────────────────┤
+  │ Ebony Red Pepper          │ 16K       │ 64            │ 13K            │
+  └───────────────────────────┴───────────┴───────────────┴────────────────┘
+
+  Before, the list started with Bravo Canned Tomatos and Fabulous Mango Drink,
+  which are suspect items with exactly 6 months' cover.
+
+  4. Wording
+
+  - "Turns a year" is now "turns (throughput ÷ stock)" throughout.
+  - The card says the source doesn't state what period throughput covers, and
+    that months of cover assume a year.
+  - The README now describes the new chart, and V14 is added to its findings.
+
+  One more thing: Prettier reports formatting differences in README.md. I didn't
+  run it on the README because the formatting check only covers dashboard/src,
+  and I don't know whether the README was ever formatted with Prettier.
+
+  Refresh the dashboard to see the changes. Everything since the last push is
+  still uncommitted. Do you want me to commit it all and push to the Takehome
+  repo?
+
+> <ide_opened_file>The user opened the file c:\Users\cm383\Desktop\IMC
+  Takehome\01_Candidate\AI_USAGE.md in the IDE. This may or may not be related
+  to the current task.</ide_opened_file>
+
+> Can you please help me recheck if the ETL pipeline has run fine
+  Ran 1 shell command (ctrl+o to expand)
+
+● The pipeline ran cleanly. The log says 302 checks passed, but the published
+  dq_report.json says 285, so I'll check where the other 17 come from.
+
+  Ran 3 shell commands (ctrl+o to expand)
+
+● The ETL pipeline ran fine. I re-ran it from scratch and it finished in 3.6
+  seconds with 302 checks passed, 5 warnings and 0 failures. It published all 17
+  datasets to the dashboard (run 20261220T084003Z).
+
+  Each step:
+  - Extract: 80 checks passed. These confirm the raw files loaded completely and
+    record their control totals.
+  - Validate: 100 checks passed and 5 gave warnings. These cover types, keys,
+    joins, receivables, open orders, copied months and inventory.
+  - Transform: 66 checks passed. These confirm every join kept its totals.
+  - Load: 56 checks passed. These include 39 reconciliations of published totals
+    against the raw source, all matching.
+
+  The 5 warnings are data findings that are designed not to block publishing.
+  None of them is an error:
+
+  ┌───────┬──────────────────────────────────────────────────────────────────┐
+  │ Check │                             Finding                              │
+  ├───────┼──────────────────────────────────────────────────────────────────┤
+  │ V09   │ 52 account-master rows whose group is missing from the group     │
+  │       │ table. No money is booked to them.                               │
+  ├───────┼──────────────────────────────────────────────────────────────────┤
+  │ V12   │ Open orders: 7 duplicate copies (751K)                           │
+  ├───────┼──────────────────────────────────────────────────────────────────┤
+  │ V12   │ Open orders: 111 lines larger than the item has ever invoiced    │
+  │       │ (3.55M)                                                          │
+  ├───────┼──────────────────────────────────────────────────────────────────┤
+  │ V13   │ 4 months that repeat an earlier month line for line              │
+  ├───────┼──────────────────────────────────────────────────────────────────┤
+  │ V14   │ 237 inventory items with throughput exactly 2 × stock (633K)     │
+  └───────┴──────────────────────────────────────────────────────────────────┘
+
+  One thing that looks off but isn't: the dashboard's copy of the data-quality
+  report shows 285 passes, not 302. The missing 17 are the "file written" checks
+  (L03.written.*), which run after the report has already been saved into the
+  published folder, so it can't include them. The full report in
+  output/audit/dq_report.json has all 302. That's how the pipeline is designed;
+  nothing failed.
+
+> When I try to run the dashboard I am getting a warning message saying the
+  Data-quality check failed
+
+● The dashboard runs its own checks in the browser before it shows any numbers.
+  I'll find which one fails.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The bug is mine from the last change: App.jsx still reads the old
+  inventory_by_class dataset, which the tests missed because they never touch
+  that line. I'm fixing that reference and checking for any other leftovers.
+  · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● No other references to the old dataset remain. Since the tests missed this,
+  I'm checking whether the project can render the full dashboard against the
+  published data. · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Chrome is installed, so I'll load the running dev server in headless Chrome
+  and read what the page actually shows.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The dashboard on port 5173 now loads fully, including the inventory chart and
+  table. Port 5174 isn't responding, so I'm checking the data-quality card's
+  results on the page next. · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The dashboard is working again, with 285 pipeline checks and 108 browser
+  checks passing and none failing. Since the tests never load the page, I'm
+  adding one that confirms every dataset the dashboard reads is published.
+  · summary
+
+  Read 1 file, ran 1 shell command (ctrl+o to expand)
+
+● Update(dashboard\src\data\integrity.test.js)
+  ⎿  Added 16 lines
+       89 
+       90  describe.skipIf(!haveData)("published pipeline output", () =>
+           {
+       91    const manifest = JSON.parse(readFileSync(new URL("manifest.j
+           son", DIR), "utf8"));
+       92 +                                                              
+       93 +  it("every dataset the dashboard code reads (data.<name>) is 
+          +published", () => {                                           
+       94 +    // Catches a dataset renamed in the pipeline but not in th
+          +e components, which would                                     
+       95 +    // otherwise only show up in the browser as a blocked dash
+          +board.                                                        
+       96 +    const src = new URL("../", import.meta.url);              
+       97 +    const files = ["App.jsx", ...readdirSync(new URL("componen
+          +ts/", src)).map((f) => `components/${f}`)];                   
+       98 +    const used = new Set();                                   
+       99 +    for (const f of files) {                                  
+      100 +      for (const m of readFileSync(new URL(f, src), "utf8").ma
+          +tchAll(/\bdata\.([a-z][a-z0-9_]*)\b/g)) {                     
+      101 +        if (m[1].includes("_") || m[1] === "calendar" || m[1] 
+          +=== "customers" || m[1] === "items") used.add(m[1]);          
+      102 +      }                                                       
+      103 +    }                                                         
+      104 +    const published = new Set(manifest.datasets.map((d) => d.d
+          +ataset ?? d.file.replace(/\.json$/, "")));                    
+      105 +    expect([...used].filter((name) => !published.has(name))).t
+          +oEqual([]);                                                   
+      106 +    expect(used.size).toBeGreaterThan(10);                    
+      107 +  });                                                         
+      108    const data = {};
+      109    for (const d of manifest.datasets) {
+      110      const buf = readFileSync(new URL(d.file, DIR));
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The new test catches the old bug: it reports inventory_by_class as missing.
+  But it also fails on the corrected code, so I'll check what else it's
+  flagging.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The minimum-count check only sees 9 datasets because the rest are read inside
+  metrics.js, so I'm adding metrics.js to the files the test scans. · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● I've fixed it, and the dashboard loads again. The data itself was fine: the
+  cause was a bug I introduced in the inventory change.
+
+  What went wrong
+
+  When I renamed the inventory dataset from inventory_by_class to
+  inventory_by_band, I updated the pipeline, the calculations and the tests, but
+  missed one line in App.jsx:196 (dashboard/src/App.jsx#L196). That line still
+  asked for the old name. The pipeline no longer publishes that file, so the
+  page got nothing back and errored, and the dashboard reports any such error as
+  "Dashboard blocked: data-quality check failed". The tests passed because they
+  call the inventory calculation with the new dataset directly and never load
+  the page itself.
+
+  The fix
+
+  I pointed that line at inventory_by_band and searched the whole codebase. No
+  other references to the old name or its columns are left.
+
+  Checked on the running dashboard
+
+  I loaded http://localhost:5173 in headless Chrome and read what the page
+  shows:
+  - No "blocked" message.
+  - The inventory card shows the new bands and the "Slow movers: stock beyond 12
+    months of cover" table.
+  - The data-quality card reads: 285 pipeline checks passed, 5 warnings, 0
+    failed, 108 browser checks passed, view reconciliation passed.
+
+  The second dev server on port 5174 no longer responds, so use 5173. If your
+  browser still shows the error, refresh the page.
+
+  So it can't happen again
+
+  I added a test that scans the dashboard code for every dataset it reads and
+  fails if any of them isn't published. I put the old line back temporarily to
+  confirm the test fails on it (it reports inventory_by_class as missing), then
+  restored the fix. All 44 dashboard tests now pass, and the build succeeds.
+
+> Can you please remove references to sample data/placeholder data warnings as
+  this is only a Proof of concept so the data is made up
+
+● I'll start by finding everything in the dashboard and docs that calls the data
+  sample, placeholder or suspect.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Answered Claude's questions:
+  ⎿  · Which of these should I remove, given the data is made up for the proof
+     of concept? → Inventory 'suspect' band, Pipeline checks V13/V14, 'sample
+     currency' label, README data findings
+     · Once the suspect band is gone, how should the 237 items that turn exactly
+     2.0 times be treated? → Normal slow movers (Recommended)
+
+● I'm dropping the four exactly-2.0 items so they count as normal slow movers
+  again, and then removing the month_copies dataset, which nothing uses since
+  the dashboard stopped showing copied months. · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● I'll leave DATA_FILES.md alone. It's the data description supplied with the
+  assignment, not your writing. Starting with the pipeline:
+
+● Write(etl\inventory.py)
+  ⎿  Added 6 lines, removed 23 lines
+      1 -"""Inventory: stock-turn bands, slow movers, and the suspect "ex
+        -actly 2 turns" pattern.                                         
+      1 +"""Inventory: stock-turn bands, months of cover and slow movers.
+      2 
+      3  Turns are ThroughputQty / StockOH.  Validation confirmed this ma
+         tches the source's
+      4  ClassTurns band for every item with stock, so computing it lets
+         the slow end be split
+     ...
+       6 
+       7  The source does not say what period ThroughputQty covers.  Mont
+          hs of cover and "value
+       8  beyond 12 months" therefore assume it is a year; the dashboard 
+          states this.
+       9 -                                                               
+      10 -Suspect pattern: a large block of items has ThroughputQty exact
+         -ly 2 x StockOH, so they                                        
+      11 -all turn exactly 2.0 times.  No other ratio comes close, which 
+         -suggests throughput was                                        
+      12 -filled in as "2 x stock" where the real figure was missing.  Th
+         -ese items are kept in the                                      
+      13 -totals but reported in their own band and left out of the slow-
+         -mover figures, so they                                         
+      14 -are queried with the business rather than reported as slow stoc
+         -k.  Validate reports them                                      
+      15 -as a warning (V14); Transform publishes the bands.  Both use ``
+         -classify_inventory`` so                                        
+      16 -the two can never disagree.                                    
+       9  """
+      10 
+      11  from __future__ import annotations
+     ...
+      15 
+      16  from .config import SLOW_MOVER_MAX_TURNS
+      17 
+      26 -SUSPECT_TURNS = 2.0                                            
+      27 -SUSPECT_BAND = "Exactly 2 (suspect)"                           
+      18  NO_STOCK_BAND = "No stock"
+      29 -# (label, lower bound inclusive, upper bound exclusive), slowes
+         -t first.  The suspect band                                     
+      30 -# sits where exactly 2.0 turns would otherwise fall.           
+      19 +# (label, lower bound inclusive, upper bound exclusive), slowes
+         +t first.                                                       
+      20  TURN_BANDS = [
+      21      ("Under 1", 0, 1),
+      22      ("1–2", 1, 2),
+      34 -    (SUSPECT_BAND, None, None),                                
+      23      ("2–3", 2, 3),
+      24      ("3–6", 3, 6),
+      25      ("6–12", 6, 12),
+      26      ("12–24", 12, 24),
+      27      ("24–48", 24, 48),
+      28      ("48+", 48, np.inf),
+      41 -    (NO_STOCK_BAND, None, None),                               
+      29  ]
+      30 
+      31 
+      32  def classify_inventory(inv: pd.DataFrame) -> pd.DataFrame:
+      46 -    """Inventory rows with stock value, turns, months of cover,
+         - value beyond 12 months, suspect flag and band."""             
+      33 +    """Inventory rows with stock value, turns, months of cover,
+         + value beyond 12 months, slow flag and band."""                
+      34      o = inv.copy()
+      35      stock = o["StockOH"]
+      36      thru = o["ThroughputQty"]
+      37      has_stock = stock > 0
+      38      o["stock_value"] = stock * o["CostPrice"]
+      39      o["turns"] = (thru / stock).where(has_stock)
+      53 -    o["is_suspect"] = has_stock & np.isclose(thru, SUSPECT_TURN
+         -S * stock, rtol=0, atol=1e-9)                                  
+      40      # Months of cover if throughput is a year's demand; None wh
+          en nothing went out (dead stock).
+      41      o["months_cover"] = (12 * stock / thru).where(has_stock & (
+          thru > 0))
+      42      # Share of the stock a year's demand would not use up, valu
+          ed at cost.
+      43      beyond = (1 - o["turns"]).clip(lower=0, upper=1)
+      44      o["value_beyond_12m"] = (o["stock_value"] * beyond).where(h
+          as_stock, 0.0)
+      59 -    o["is_slow"] = has_stock & ~o["is_suspect"] & (o["turns"] <
+         - SLOW_MOVER_MAX_TURNS)                                         
+      45 +    o["is_slow"] = has_stock & (o["turns"] < SLOW_MOVER_MAX_TUR
+         +NS)                                                            
+      46 
+      47      o["band"] = NO_STOCK_BAND
+      48      for label, lo, hi in TURN_BANDS:
+      63 -        if lo is None:                                         
+      64 -            continue                                           
+      65 -        o.loc[has_stock & ~o["is_suspect"] & (o["turns"] >= lo)
+         - & (o["turns"] < hi), "band"] = label                          
+      66 -    o.loc[o["is_suspect"], "band"] = SUSPECT_BAND              
+      49 +        o.loc[has_stock & (o["turns"] >= lo) & (o["turns"] < hi
+         +), "band"] = label                                             
+      50      order = {label: i for i, (label, _, _) in enumerate(TURN_BA
+          NDS)}
+      68 -    o["band_order"] = o["band"].map(order)                     
+      51 +    o["band_order"] = o["band"].map(order).fillna(len(TURN_BAND
+         +S)).astype(int)                                                
+      52      return o
+
+  Ran 4 shell commands (ctrl+o to expand)
+
+● The pipeline passes with 3 warnings, down from 5, and publishes 16 datasets.
+  Now the dashboard:
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● Update(dashboard\src\theme.js)
+  ⎿  Added 1 line, removed 2 lines
+      100  /**
+      101   * Stock-turn bands (labels from etl/inventory.py): under 1 da
+           rk red, 1–3 red, 3–6 orange,
+      102   * 6–12 amber, 12+ green. "No stock" is grey.
+      103 - * a data question, not a speed of sale.                      
+      103   */
+      104  export function turnBandColor(t, band) {
+      105    const r = riskColors(t);
+      107 -  if (band.startsWith("Exactly") || band === "No stock") retur
+          -n r.neutral.color;                                            
+      106 +  if (band === "No stock") return r.neutral.color;            
+      107    if (band.startsWith("Under")) return r.worst.color;
+      108    if (band.startsWith("1") && !band.startsWith("12")) return r
+           .bad.color; // "1–2"
+      109    if (band.startsWith("2–")) return r.bad.color; // "2–3"
+  Ran 2 shell commands (ctrl+o to expand)
+
+● The dashboard is clean of stale references, all 42 tests pass, and it builds;
+  I removed two tests tied to the deleted month_copies dataset. Next I'm
+  updating the README. · summary
+
+  Ran 4 shell commands (ctrl+o to expand)
+
+● The README is clean. Now a full end-to-end run: pipeline, all tests, and the
+  real page in headless Chrome.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● I've removed all four, and the 237 items that turn exactly 2.0 times now count
+  as normal slow movers.
+
+  Checks after the change
+  - Pipeline: 299 checks passed, 3 warnings, 0 failed, 16 datasets published.
+  - Tests: 15 Python and 42 dashboard tests pass. Ruff finds no problems.
+  - Build: the dashboard builds.
+  - Live page: I loaded localhost:5173 in headless Chrome. It loads normally
+    with no "blocked" message, and none of the removed wording appears anywhere
+    on it.
+
+  1. Inventory "suspect" band
+  - There's no grey band, no "placeholder" note and no "confirm with the
+    business" sentence any more.
+  - The exactly-2.0 items now sit in the 2–3 band and count as slow stock. The
+    chart's slow end is still split into Under 1, 1–2 and 2–3.
+  - The attention item now reads: "Inventory: 912K (41% of 2.24M) turns under 3
+    times, with 198K held beyond 12 months of cover. Undated snapshot." That's a
+    watch item again, because it's over the 30% threshold.
+  - The slow-movers table still ranks by value beyond 12 months of cover. The
+    exactly-2.0 items have about 6 months of cover, so none of them appear in
+    it.
+
+  2. Pipeline checks V13 and V14
+  - Both checks are deleted. The Data quality card now shows only the 3
+    remaining warnings: V09, and the two open-order V12 checks.
+  - With V13 gone, nothing used the copied-month data any more, so I also
+    removed etl/month_copies.py, the month_copies dataset, the setting it used,
+    its two leftover dashboard functions and its tests.
+
+  3. "Sample currency"
+  - Removed from the dashboard header. It now ends at the period and region.
+  - Removed the README line that said the same.
+
+  4. README data findings
+  - Removed the copied-months finding and its table, the exactly-2.0 inventory
+    finding, the description of the copied-months dashboard feature, and the
+    month_copies row in the list of published datasets.
+  - Removed the "copied month" remark in the Alcoholic Beverages finding.
+  - "Filler rows" now reads "rows with no customer".
+
+  Left as they are
+  - DATA_FILES.md still calls the data "an old sample business dataset" and
+    mentions the sample currency. That's the data description supplied with the
+    assignment, not your writing, so I didn't edit it.
+  - The Claude transcript files still mention these topics, because they're the
+    record of this conversation.
+
+  None of today's changes are committed yet. Do you want me to commit them and
+  push to the Takehome repo?
+
+> One final change I wanted to check was with regards to the underlying data
+  can we refactor them to follow logical schemas for data warehousing purposes
+
+● That's a big change, so I'll check how the data is shaped today before
+  proposing anything.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● I've drafted a star-schema layer between Validate and the dashboard, with five
+  dimension tables and six fact tables, and I'll report how many inventory
+  items match by name once I check the join. · summary
+
+● Declined to answer Claude's questions:
+  ⎿  · How far should the data warehouse (star schema) refactor go? (Add
+     warehouse layer (Recommended) / Warehouse + rebuild marts)
+     · What format should the warehouse tables be written in? (SQLite + CSV
+     (Recommended) / CSV only / Parquet)
+
+> Sorry can we try that again
+
+● Answered Claude's questions:
+  ⎿  · How far should the data warehouse (star schema) refactor go? → Add
+     warehouse layer (Recommended)
+     · What format should the warehouse tables be written in? → SQLite + CSV
+     (Recommended)
+
+● I'll add the warehouse layer, written as SQLite plus CSV. First I'll look at
+  how the pipeline is wired and at the cleaned tables the warehouse will be
+  built from.
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● Items link differently across the three systems: sales use Item-Branch Key,
+  the product hierarchy uses Short Name, and inventory uses Line Desc 1. I'm
+  checking how the current transform joins them next. · summary
+
+  Ran 3 shell commands (ctrl+o to expand)
+
+● The item data uses three identifiers that don't link cleanly, so dim_product
+  will sit at the Item-Branch Key level, and the inventory snapshot will join to
+  products only where the match is unique. Next I'm checking how the tests call
+  the pipeline so test runs don't write warehouse output into your real
+  folders. · summary
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● I have what I need. One last check: the calendar output I'll reuse for
+  dim_date, and whether expenses are unique per month, region and account, which
+  decides that fact table's primary key.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Keys check out (expenses are unique per month, region and account; customers
+  map one-to-one to receivables). I'm writing the warehouse module next, with
+  one schema definition driving the SQLite tables, schema.sql and the checks.
+  · summary
+
+● Write(etl\warehouse.py)
+  ⎿  Wrote 617 lines to etl\warehouse.py
+       1 """STEP 4 — WAREHOUSE.
+       2
+       3 Models the validated source tables as a star schema (Kimball sty
+         le): conformed
+       4 dimensions describe the business entities, fact tables hold the
+         measures at a
+       5 stated grain and point at the dimensions through integer surroga
+         te keys.
+       6
+       7     dim_date    dim_region    dim_customer    dim_product    dim
+     … +611 lines (~27 KB) (ctrl+o to expand)
+
+● Pipeline wiring next. I'll also make the not-null check always record a
+  result, rather than logging only failures, so the audit shows what was
+  checked.
+
+● Update(etl\warehouse.py)
+  ⎿  Added 4 lines, removed 3 lines
+      503              duplicate_keys=int(df.duplicated(pk).sum()),
+      504          )
+      505          for c in table.columns:
+      506 -            if c.not_null:                                    
+      506 +            if c.not_null and not c.fk and c.name not in pk:  
+          +# keys are covered by W01 / the FK check                      
+      507                  nulls = int(df[c.name].isna().sum())
+      508 -                if nulls and c.name not in pk:                
+      509 -                    report.check(STAGE, f"W02.not_null.{name}.
+          -{c.name}", f"{name}.{c.name} is populated", False, nulls=nulls
+          -)                                                             
+      508 +                report.check(                                 
+      509 +                    STAGE, f"W02.not_null.{name}.{c.name}", f"
+          +{name}.{c.name} is populated", nulls == 0, nulls=nulls        
+      510 +                )                                             
+      511              if c.fk:
+      512                  dim, dim_col = c.fk.split(".")
+      513                  values = df[c.name].dropna()
+
+  Ran 1 shell command (ctrl+o to expand)
+
+> Can we also please revisit the issue of refrecnes to sample or test data in
+  the Where management attention is needed box "Needs attention
+  Open order book: 6.04M reported, but 4.03M is duplicate copies or lines
+  larger than the item has ever invoiced, 1.01M is for customers with no sales
+  so far in 2012, and 967K is 6+ months old. Only 33.7K is recent and
+  unflagged. Review before using it as a sales pipeline."
+
+● I'll finish wiring the warehouse step, then come back to the open-order
+  attention item.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The warehouse step passed first time, adding 62 checks. I'll look at what it
+  wrote and run a sample query across the star schema.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The warehouse checks pass: 11 tables, no broken foreign keys, and 775 of 824
+  inventory rows link to one product, with the other 49 kept as shared
+  descriptions. I'm pointing the tests at a temporary warehouse folder next.
+  · summary
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● All 16 Python tests pass now. Next I'll check whether the open-order lines
+  flagged as test data are simply old or from lapsed customers before rewording
+  that attention item. · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Both open-order flags are mostly old or lapsed-customer orders, with only
+  34.9K recent orders from active customers. The published file is grouped by
+  layer only, so I'm checking how it's built before deciding how to flag lapsed
+  customers. · summary
+  Ran 1 shell command (ctrl+o to expand)
+
+● Next I'm adding three amount columns to each open-order row: the 6+ month old
+  amount, the lapsed-customer amount, and the recent active-customer amount,
+  leaving the existing columns and totals as they are. · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Those match the warehouse figures. Now the dashboard message:
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● All 42 dashboard tests pass and the dashboard builds. I'll check the live page
+  for the new wording.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The live page shows the new wording. Last, I'll document the warehouse in the
+  README.
+
+  Ran 3 shell commands (ctrl+o to expand)
+
+● The README is updated. A final full run of everything:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● I've added the warehouse layer and reworded the open-order attention item.
+  Everything passes:
+  - Pipeline: 361 checks passed, 3 warnings, 0 failed.
+  - Tests: 16 Python tests and 42 dashboard tests.
+  - Lint and build: Ruff and Prettier find no problems, and the dashboard
+    builds.
+
+  Star-schema warehouse
+
+  The pipeline now has a 5th step, between Transform and Load, defined in
+  etl/warehouse.py. It writes to output/warehouse/:
+  - warehouse.sqlite: the database, with column types, primary keys and foreign
+    keys enforced. It opens in any SQL tool.
+  - csv/: one file per table.
+  - schema.sql: the table definitions, with each table's grain and each column's
+    meaning.
+
+  ┌──────────────┬──────┬──────────────────────────────────────────┬────────┐
+  │  Dimensions  │ Rows │                  Facts                   │  Rows  │
+  ├──────────────┼──────┼──────────────────────────────────────────┼────────┤
+  │ dim_date     │ 36   │ fact_sales (invoice line)                │ 54,947 │
+  ├──────────────┼──────┼──────────────────────────────────────────┼────────┤
+  │ dim_region   │ 6    │ fact_open_orders (open line)             │ 1,295  │
+  ├──────────────┼──────┼──────────────────────────────────────────┼────────┤
+  │ dim_customer │ 130  │ fact_sales_budget (region × month)       │ 216    │
+  ├──────────────┼──────┼──────────────────────────────────────────┼────────┤
+  │ dim_product  │ 906  │ fact_expenses (region × month × account) │ 7,447  │
+  ├──────────────┼──────┼──────────────────────────────────────────┼────────┤
+  │ dim_account  │ 103  │ fact_ar_snapshot (receivables account)   │ 73     │
+  ├──────────────┼──────┼──────────────────────────────────────────┼────────┤
+  │              │      │ fact_inventory_snapshot (stocked item)   │ 824    │
+  └──────────────┴──────┴──────────────────────────────────────────┴────────┘
+
+  - Checks: 62 new checks, all of which stop the run if they fail. Primary keys
+    must be unique, every foreign key must exist in its dimension, and every
+    fact measure must reconcile to the source control totals. SQLite's own
+    foreign-key check also comes back clean. If any check fails, nothing is
+    written, the same as for the dashboard data.
+  - Inventory: the inventory file names items by description only. 775 of its
+    824 rows link to exactly one product. The other 49 have a description shared
+    by several item keys, so they keep the description and have no product link
+    rather than a guessed one.
+  - Missing lookups: where a lookup is missing, the value shows as Unmapped (27
+    items have no product group, 60 accounts have no name or group). No rows are
+    dropped.
+  - The dashboard is unchanged. It still reads its 16 summary files, and the
+    warehouse sits alongside them. The README has a new Data warehouse section,
+    and the tests check the warehouse on every full run.
+  - The warehouse isn't in git. It's written to output/, which is excluded from
+    git like the audit files, so it isn't pushed. Anyone can regenerate it with
+    python -m etl.
+
+  Open order attention item
+
+  The message no longer mentions "duplicate copies" or "lines larger than the
+  item has ever invoiced". It now describes the book by order age and customer
+  activity:
+
+  ▎ Open order book: 6.04M reported, but 5.89M (97%) is 6+ months old and 4.64M
+  ▎ is for customers with no sales so far in 2012. Only 34.9K (1%) is recent and
+  ▎ from active customers. Review before using it as a sales pipeline.
+
+  The new figures cover every open line, so I added those amounts to the
+  published open-order file. I checked them against the warehouse, and confirmed
+  the new wording on the live page. The two amounts can overlap, because an
+  order can be both old and from a lapsed customer.
+
+  The Open order book chart and its table still use the original groups,
+  including "Duplicate copy" and "Larger than item ever invoiced". Do you want
+  those relabelled in the same business terms too?
+
+  Nothing is committed yet. That includes everything since the last push: the
+  new etl/inventory.py and etl/warehouse.py, and the removal of
+  etl/month_copies.py.
+
+> yes please
+
+● I'll relabel the open-order chart and table in business terms too. I'll start
+  by reading the whole card, including the largest-orders table.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● I'm switching the chart to four business categories, adding a matching table
+  and a plain status column in the largest-orders table, and the pipeline will
+  need to publish the four amounts directly. · summary
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● The four amounts add back to the 6.04M total, and a new check (T07) enforces
+  that on every row. Now the dashboard calculations:
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● No old references remain in the components. Now the tests:
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● That consistency check's label appears in the Data quality card, so I'll
+  rename it from "layers" to "Open order book". Then I'll run the tests and
+  render the page.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The live page shows only the new labels, and none of the old ones ("Duplicate
+  copy", "Flagged amount" and so on). Last, the README's description of this
+  panel:
+
+  Ran 3 shell commands (ctrl+o to expand)
+
+● The open order book panel is relabelled in business terms throughout.
+  Everything passes:
+  - Pipeline: 362 checks passed, 3 warnings, 0 failed.
+  - Tests: 16 Python and 42 dashboard tests.
+  - Lint and build: Ruff and Prettier find no problems, and the dashboard
+    builds.
+  - Live page: I checked the live dashboard, and none of the old labels appear
+    anywhere on it.
+
+  Chart: each month is now stacked by order age and whether the customer is
+  still buying.
+
+  ┌──────────────────────────────────────┬──────────┬─────────────┐
+  │                Status                │  Colour  │ All regions │
+  ├──────────────────────────────────────┼──────────┼─────────────┤
+  │ 6+ months old, customer not buying   │ dark red │ 4.53M       │
+  ├──────────────────────────────────────┼──────────┼─────────────┤
+  │ 6+ months old, customer still buying │ orange   │ 1.36M       │
+  ├──────────────────────────────────────┼──────────┼─────────────┤
+  │ Recent, customer not buying          │ amber    │ 117K        │
+  ├──────────────────────────────────────┼──────────┼─────────────┤
+  │ Recent, active customer              │ green    │ 35K         │
+  └──────────────────────────────────────┴──────────┴─────────────┘
+
+  The four amounts add back to the 6.04M total. A new pipeline check (T07)
+  confirms that on every row, and a dashboard test checks it too.
+
+  The table under the chart now has the columns Status | Meaning | Amount |
+  Share. The old Layer and Rule columns are gone.
+
+  Largest open orders: I replaced the "Flagged amount" and "Flags" columns with
+  a single Status column, for example "6+ months old, customer not buying".
+
+  Subtitle: "6.04M reported, 34.9K (1%) recent and from active customers. Age is
+  measured from the latest actuals month (2012-05); a customer is active if it
+  has sales so far in 2012."
+
+  Elsewhere:
+  - The attention item uses the same figures, so the box, the chart and the
+    table all agree.
+  - The open-order consistency check in the Data quality card is now labelled
+    "Open order book = open orders by region and month".
+  - The README's open-order section, its file descriptions and its "Things
+    noticed" finding all use the same business terms.
+
+  Two places still use the old duplicate and oversized wording, because they're
+  behind-the-scenes data checks rather than management views:
+  - the two V12 warnings in the Data quality card's detail (open-order
+    duplicates and oversized lines);
+  - the is_duplicate and is_oversized columns in the warehouse's
+    fact_open_orders table.
+
+  Tell me if you want either of those removed as well. Everything is still
+  uncommitted. Do you want me to commit it all and push to the Takehome repo?
+
+> Yes please and you commit and push everything to the repo
+
+● I'll take that as yes to both. I'll remove the V12 warnings and the
+  duplicate/oversized columns from the warehouse, then commit and push
+  everything. First, the V12 code:
+
+  Ran 3 shell commands (ctrl+o to expand)
+
+● V12 is removed and the pipeline passes with one warning (V09). The open orders
+  now use a status column in place of the old flags, and I'm running a final
+  full check before committing. · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● All tests pass and the dashboard shows one warning with no V12; the leftover
+  "duplicate row(s)" text is unrelated. Committing next. · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The branch has local commits not yet on GitHub, so I'm checking that they
+  build on the existing history without needing a force-push and that the
+  assignment PDF isn't in any of them before I push. · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● It's a straight fast-forward with no PDF in the history, and the PDF, data
+  CSVs and generated output are all still ignored. Committing:
+
+  Pushed to cleanup/audit-fixes, ran 1 shell command (ctrl+o to expand)
+
+● Everything is committed and pushed to Liucheee/Takehome. (The red error text
+  from PowerShell is only how it displays git's normal progress messages; the
+  push itself succeeded: 5c8a82d..d860c25.)
+
+  What's on GitHub now
+  - The cleanup/audit-fixes branch is at d860c25, which matches your local
+    branch.
+  - It went up as a normal push on top of what was already there, so no history
+    was rewritten.
+  - I checked the new commits: none of them contain the assignment PDF.
+
+  What went up
+  - Your 4 earlier local commits: the product drill-down, the sales-rep filters,
+    the replacement open-order tile and the opex tile.
+  - One new commit with all of today's work:
+    - the star-schema warehouse and its checks;
+    - the inventory split by stock-turn band;
+    - the open order book in business terms;
+    - the new colours, the receivables column, total row and credits note;
+    - the top-customer changes and the blocked-dashboard fix with its test;
+    - the removal of V12, V13 and V14, the copied-month data and the "sample
+      currency" label;
+    - the README updates.
+
+  Last checks before pushing
+  - Pipeline: 346 checks passed, 1 warning (V09, the account-group lookup), 0
+    failed.
+  - Tests: 16 Python and 42 dashboard tests pass.
+  - Lint and build: Ruff and Prettier find no problems, and the dashboard
+    builds.
+  - Live page: loads normally, and the view reconciliation passed.
+
+  Not uploaded, on purpose: the source CSVs, the assignment PDF, the dashboard's
+  generated data and output/, which includes the warehouse. They're all
+  excluded from git. Anyone with the repo can regenerate the dashboard data and
+  the warehouse by running python -m etl.
+
+  On GitHub: there's an open pull request (#2) from this branch, so it now
+  includes these commits too. main on GitHub is at a different commit (4129690),
+  which looks like PR #1 has been merged. If the reviewer should see this work
+  on main, merge PR #2 on GitHub. I haven't merged anything.
