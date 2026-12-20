@@ -105,7 +105,8 @@ The dashboard loads 15 small pre-aggregated files instead of the 12 MB fact tabl
   - customer rows show their region.
 
   Each region keeps the same colour everywhere, whatever is selected.
-- **Shareable views.** The filter state is kept in the URL, e.g. `?regions=Asia,Europe&split=1`.
+- **Monthly sales by channel and product group.** The *Channel* and *Product group* filters on the monthly sales chart show the trend for one channel, one product group, or both together. Budget exists only by region and month, so a filtered trend is compared with the same month a year earlier instead, and the chart says so. Both filters together use the customer-level detail file, so that combination is available once it has loaded.
+- **Shareable views.** The filter state is kept in the URL, e.g. `?regions=Asia,Europe&split=1&channel=Bottle%20Shops&group=Alcoholic%20Beverages`.
 - **Region checks in the browser.** Each time the filters change, the dashboard checks that the regional pieces add up to the totals shown.
 - **Budget** is the sales budget for each region and month, compared with *Sales Amount* on invoiced lines.
 - **Gross margin** is Sales Amount minus Sales Cost Amount. **Margin after opex** is gross margin minus operating expenses from `Expenses.csv`.

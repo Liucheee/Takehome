@@ -117,11 +117,26 @@ function Dashboard({ manifest, dqReport, data, checks }) {
   const viewFailures = viewChecks.filter((c) => c.status === "FAIL");
 
   const k = useMemo(() => kpis(data, win, region), [data, win, region]);
-  const trend = useMemo(() => monthlyTrend(data, region, calendar), [data, region, calendar]);
+  // Monthly sales filters, also kept in the URL (?channel=...&group=...) so the view can be shared.
+  const [trendChannel, setTrendChannel] = useState(() => params.get("channel") || ALL);
+  const [trendGroup, setTrendGroup] = useState(() => params.get("group") || ALL);
+  useEffect(() => {
+    const p = new URLSearchParams(window.location.search);
+    trendChannel === ALL ? p.delete("channel") : p.set("channel", trendChannel);
+    trendGroup === ALL ? p.delete("group") : p.set("group", trendGroup);
+    const qs = p.toString();
+    window.history.replaceState(null, "", qs ? `?${qs}` : window.location.pathname);
+  }, [trendChannel, trendGroup]);
+  const trendFilter = useMemo(() => ({ channel: trendChannel, productGroup: trendGroup }), [trendChannel, trendGroup]);
+  const trendFiltered = trendChannel !== ALL || trendGroup !== ALL;
+  const trend = useMemo(
+    () => monthlyTrend(withDetail, region, calendar, trendFilter),
+    [withDetail, region, calendar, trendFilter],
+  );
   const regionsTbl = useMemo(() => regionTable(data, win), [data, win]);
   const trendSplit = useMemo(
-    () => (split ? trendByRegion(data, splitRegions, calendar) : null),
-    [split, data, splitRegions, calendar],
+    () => (split ? trendByRegion(withDetail, splitRegions, calendar, trendFilter) : null),
+    [split, withDetail, splitRegions, calendar, trendFilter],
   );
   // compareBySplit returns the same totals as compareBy plus per-region fields, so one call serves both views.
   const products = useMemo(
@@ -163,6 +178,7 @@ function Dashboard({ manifest, dqReport, data, checks }) {
     [withDetail, win, region, worstGroup, detail.status],
   );
   const channelNames = useMemo(() => [...new Set(data.customers.map((c) => c.segment))].sort(), [data]);
+  const productGroupNames = useMemo(() => [...new Set(data.product_month.map((r) => r.product_group))].sort(), [data]);
   const copyIndex = useMemo(() => monthCopyIndex(data), [data]);
 
   // Fail closed: if the view's own totals disagree, show no numbers.
@@ -354,24 +370,75 @@ function Dashboard({ manifest, dqReport, data, checks }) {
 
       <div className="grid">
         <div className="span-2">
-          {split ? (
-            <TrendSmallMultiples
-              t={t}
-              series={trendSplit}
-              win={win}
-              colors={colors}
-              title="Monthly sales vs budget by region"
-              subtitle={`${label} · Budget runs to Dec 2012, actuals end ${latest} · Shaded area is the selected period`}
-            />
-          ) : (
-            <TrendChart
-              t={t}
-              rows={trend}
-              win={win}
-              title="Monthly sales vs budget"
-              subtitle={`${label} · Budget runs to Dec 2012, actuals end ${latest} · Shaded area is the selected period`}
-            />
-          )}
+          {(() => {
+            const filterNames = [trendChannel, trendGroup].filter((x) => x !== ALL);
+            const controls = (
+              <div className="rep-filters" role="group" aria-label="Monthly sales filters">
+                <label>
+                  Channel{" "}
+                  <select value={trendChannel} onChange={(e) => setTrendChannel(e.target.value)}>
+                    <option value={ALL}>All channels</option>
+                    {channelNames.map((c) => (
+                      <option key={c} value={c}>
+                        {c}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label>
+                  Product group{" "}
+                  <select value={trendGroup} onChange={(e) => setTrendGroup(e.target.value)}>
+                    <option value={ALL}>All product groups</option>
+                    {productGroupNames.map((g) => (
+                      <option key={g} value={g}>
+                        {g}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+            );
+            const compare = trendFiltered ? "py" : "budget";
+            const what = trendFiltered
+              ? `Monthly sales vs prior year · ${filterNames.join(" · ")}`
+              : "Monthly sales vs budget";
+            const note = trendFiltered
+              ? "Budget is set by region and month only, so a channel or product group is compared with the same month a year earlier"
+              : `Budget runs to Dec 2012, actuals end ${latest}`;
+            const subtitle = `${label} · ${note} · Shaded area is the selected period`;
+            if ((split && !trendSplit) || (!split && !trend))
+              return (
+                <Card title={what} subtitle={subtitle} aside={controls}>
+                  <p className="muted">
+                    {detail.status === "failed"
+                      ? "Channel and product group together need the customer detail, which failed its data checks."
+                      : "Loading and verifying the customer detail needed for channel and product group together…"}
+                  </p>
+                </Card>
+              );
+            return split ? (
+              <TrendSmallMultiples
+                t={t}
+                series={trendSplit}
+                win={win}
+                colors={colors}
+                title={`${what} by region`}
+                subtitle={subtitle}
+                compare={compare}
+                controls={controls}
+              />
+            ) : (
+              <TrendChart
+                t={t}
+                rows={trend}
+                win={win}
+                title={what}
+                subtitle={subtitle}
+                compare={compare}
+                controls={controls}
+              />
+            );
+          })()}
         </div>
 
         <Card

@@ -167,6 +167,38 @@ describe.skipIf(!haveData)("published pipeline output", () => {
     });
   });
 
+  it("monthly trend filters: channels and product groups each add back to the unfiltered trend", () => {
+    const base = monthlyTrend(data, ALL, data.calendar);
+    const channels = [...new Set(data.customers.map((c) => c.segment))];
+    const groups = [...new Set(data.product_month.map((r) => r.product_group))];
+    for (const [key, values] of [
+      ["channel", channels],
+      ["productGroup", groups],
+    ]) {
+      const series = values.map((v) => monthlyTrend(data, ALL, data.calendar, { [key]: v }));
+      base.forEach((row, i) => {
+        if (row.actual === null) return expect(series.every((x) => x[i].actual === null)).toBe(true);
+        const parts = series.reduce((s, x) => s + x[i].actual, 0);
+        expect(Math.abs(parts - row.actual), `${key} ${row.period}`).toBeLessThan(0.5);
+      });
+      expect(series.every((x) => x.every((r) => r.budget === null && r.vsBudget === null))).toBe(true);
+    }
+    // channel AND product group (from the customer-level file) splits a product group across channels
+    const g = "Alcoholic Beverages";
+    const byGroup = monthlyTrend(data, ["Europe"], data.calendar, { productGroup: g });
+    const both = channels.map((c) => monthlyTrend(data, ["Europe"], data.calendar, { channel: c, productGroup: g }));
+    byGroup.forEach((row, i) => {
+      if (row.actual === null) return;
+      expect(Math.abs(both.reduce((s, x) => s + x[i].actual, 0) - row.actual), row.period).toBeLessThan(0.5);
+    });
+    // prior year = the same month a year earlier
+    const may = byGroup.find((r) => r.period === "2012-05");
+    expect(may.py).toBe(byGroup.find((r) => r.period === "2011-05").actual);
+    // without the lazy file, channel + product group cannot be built yet
+    const { product_customer_month: _omit, ...eagerOnly } = data;
+    expect(monthlyTrend(eagerOnly, ALL, data.calendar, { channel: channels[0], productGroup: g })).toBeNull();
+  });
+
   it("selection helpers: all ticked = ALL; colour assignment ignores the filter", () => {
     expect(toSelection(allRegions, allRegions)).toBe(ALL);
     expect(toSelection(["Asia"], allRegions)).toEqual(["Asia"]);

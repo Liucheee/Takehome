@@ -26,12 +26,28 @@ const axisProps = (t) => ({
 
 /* ---------------------------------------------------------------- trend */
 
-export function TrendChart({ t, rows, win, title, subtitle }) {
+/** What the monthly trend is compared with: budget (region level only) or the same month a year earlier. */
+const COMPARE = {
+  budget: { key: "budget", label: "Budget", vs: "vsBudget", vsLabel: "Sales vs budget", short: "vs budget" },
+  py: { key: "py", label: "Prior year sales", vs: "vsPy", vsLabel: "Sales vs prior year", short: "vs prior year" },
+};
+
+export function TrendChart({ t, rows, win, title, subtitle, compare = "budget", controls = null }) {
   const [showTable, setShowTable] = useState(false);
+  const c = COMPARE[compare];
   const first = rows.find((r) => r.period === win.cur[0])?.label;
   const last = rows.find((r) => r.period === win.cur.at(-1))?.label;
   return (
-    <Card title={title} subtitle={subtitle} aside={<TableToggle showTable={showTable} setShowTable={setShowTable} />}>
+    <Card
+      title={title}
+      subtitle={subtitle}
+      aside={
+        <div className="card-controls">
+          {controls}
+          <TableToggle showTable={showTable} setShowTable={setShowTable} />
+        </div>
+      }
+    >
       {showTable ? (
         <div className="table-scroll">
           <table className="tbl">
@@ -39,8 +55,8 @@ export function TrendChart({ t, rows, win, title, subtitle }) {
               <tr>
                 <th>Month</th>
                 <th className="num">Actual sales</th>
-                <th className="num">Budget</th>
-                <th className="num">Sales vs budget</th>
+                <th className="num">{c.label}</th>
+                <th className="num">{c.vsLabel}</th>
               </tr>
             </thead>
             <tbody>
@@ -48,8 +64,8 @@ export function TrendChart({ t, rows, win, title, subtitle }) {
                 <tr key={r.period}>
                   <td>{r.period}</td>
                   <td className="num">{r.actual === null ? "No actuals" : full(r.actual)}</td>
-                  <td className="num">{full(r.budget)}</td>
-                  <td className="num">{pct(r.vsBudget)}</td>
+                  <td className="num">{r[c.key] === null ? "–" : full(r[c.key])}</td>
+                  <td className="num">{pct(r[c.vs])}</td>
                 </tr>
               ))}
             </tbody>
@@ -77,16 +93,16 @@ export function TrendChart({ t, rows, win, title, subtitle }) {
                 <ChartTooltip
                   rows={(p) => [
                     ["Actual sales", p.actual === null ? "No actuals" : money(p.actual), t.series1],
-                    ["Budget", money(p.budget), t.ink2],
-                    ["Sales vs budget", pct(p.vsBudget)],
+                    [c.label, p[c.key] === null ? "–" : money(p[c.key]), t.ink2],
+                    [c.vsLabel, pct(p[c.vs])],
                   ]}
                 />
               }
             />
             <Legend iconType="plainline" wrapperStyle={{ fontSize: 12, color: t.ink2 }} />
             <Line
-              name="Budget"
-              dataKey="budget"
+              name={c.label}
+              dataKey={c.key}
               stroke={t.ink2}
               strokeWidth={1.5}
               strokeDasharray="6 4"
@@ -127,10 +143,20 @@ export function RegionLegend({ regions, colors, labels = {} }) {
 }
 
 /** One small chart per region. Each panel has its own y-scale because regions differ ~200x in size. */
-export function TrendSmallMultiples({ t, series, win, colors, title, subtitle }) {
+export function TrendSmallMultiples({ t, series, win, colors, title, subtitle, compare = "budget", controls = null }) {
   const [showTable, setShowTable] = useState(false);
+  const c = COMPARE[compare];
   return (
-    <Card title={title} subtitle={subtitle} aside={<TableToggle showTable={showTable} setShowTable={setShowTable} />}>
+    <Card
+      title={title}
+      subtitle={subtitle}
+      aside={
+        <div className="card-controls">
+          {controls}
+          <TableToggle showTable={showTable} setShowTable={setShowTable} />
+        </div>
+      }
+    >
       {showTable ? (
         <div className="table-scroll">
           <table className="tbl tbl-tight">
@@ -148,7 +174,7 @@ export function TrendSmallMultiples({ t, series, win, colors, title, subtitle })
                 {series.map((s) => (
                   <React.Fragment key={s.region}>
                     <th className="num">Actual</th>
-                    <th className="num">Budget</th>
+                    <th className="num">{c.label}</th>
                   </React.Fragment>
                 ))}
               </tr>
@@ -160,7 +186,7 @@ export function TrendSmallMultiples({ t, series, win, colors, title, subtitle })
                   {series.map((s) => (
                     <React.Fragment key={s.region}>
                       <td className="num">{s.rows[i].actual === null ? "–" : money(s.rows[i].actual)}</td>
-                      <td className="num">{money(s.rows[i].budget)}</td>
+                      <td className="num">{s.rows[i][c.key] === null ? "–" : money(s.rows[i][c.key])}</td>
                     </React.Fragment>
                   ))}
                 </tr>
@@ -182,7 +208,7 @@ export function TrendSmallMultiples({ t, series, win, colors, title, subtitle })
                     <b>{region}</b>
                   </span>
                   <span className="muted small">
-                    {money(selected.actual)} · {pct(selected.vsBudget)} vs budget
+                    {money(selected.actual)} · {pct(selected[c.vs])} {c.short}
                   </span>
                 </div>
                 <ResponsiveContainer width="100%" height={150}>
@@ -205,13 +231,13 @@ export function TrendSmallMultiples({ t, series, win, colors, title, subtitle })
                           rows={(p) => [
                             [`${region}, ${p.label}`, ""],
                             ["Actual sales", p.actual === null ? "No actuals" : money(p.actual), colors[region].color],
-                            ["Budget", money(p.budget), t.ink2],
+                            [c.label, p[c.key] === null ? "–" : money(p[c.key]), t.ink2],
                           ]}
                         />
                       }
                     />
                     <Line
-                      dataKey="budget"
+                      dataKey={c.key}
                       stroke={t.ink2}
                       strokeWidth={1.5}
                       strokeDasharray="6 4"
@@ -236,7 +262,7 @@ export function TrendSmallMultiples({ t, series, win, colors, title, subtitle })
       )}
       <p className="legend-note">
         <span className="line-key" style={{ background: t.ink2 }} />
-        Budget (dashed) · Actual sales (coloured line) · Each panel has its own scale
+        {c.label} (dashed) · Actual sales (coloured line) · Each panel has its own scale
       </p>
     </Card>
   );

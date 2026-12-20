@@ -160,34 +160,80 @@ export function kpis(data, win, region) {
   };
 }
 
-export function monthlyTrend(data, region, calendar) {
+/**
+ * Sales rows for a channel and/or product group filter (one row per period x region x ...).
+ * Channel alone uses channel_month and product group alone uses product_month; both together
+ * need the customer-level product file (lazy), so this returns null until it has loaded.
+ */
+export function filteredSalesRows(data, { channel = ALL, productGroup = ALL } = {}) {
+  if (channel === ALL && productGroup === ALL) return data.region_month;
+  if (productGroup === ALL) return data.channel_month.filter((r) => r.segment === channel);
+  if (channel === ALL) return data.product_month.filter((r) => r.product_group === productGroup);
+  if (!data.product_customer_month) return null;
+  const segment = new Map(data.customers.map((c) => [c.customer_id, c.segment]));
+  return data.product_customer_month.filter(
+    (r) => r.product_group === productGroup && segment.get(r.customer_id) === channel,
+  );
+}
+
+/**
+ * Monthly actual sales with budget and the same month a year earlier.
+ * Budget exists only by region and month, so with a channel or product group filter
+ * ``budget`` is null and the series is compared with its prior year instead.
+ * Returns null when the filter needs detail that has not loaded yet.
+ */
+export function monthlyTrend(data, region, calendar, filter = {}) {
+  const filtered = (filter.channel ?? ALL) !== ALL || (filter.productGroup ?? ALL) !== ALL;
+  const salesRows = filteredSalesRows(data, filter);
+  if (!salesRows) return null;
+  const keep = inRegion(region);
   const byPeriod = new Map();
   for (const r of data.region_month) {
-    if (!inRegion(region)(r)) continue;
+    if (!keep(r)) continue;
     const o = byPeriod.get(r.period) || { period: r.period, sales: [], budget: [], lines: 0 };
-    o.sales.push(r.sales);
+    if (!filtered) o.sales.push(r.sales);
     o.budget.push(r.budget);
     o.lines += r.lines;
     byPeriod.set(r.period, o);
   }
+  if (filtered) {
+    for (const r of salesRows) if (keep(r) && byPeriod.has(r.period)) byPeriod.get(r.period).sales.push(r.sales);
+  }
   const cal = new Map(calendar.map((c) => [c.period, c]));
+  const actualOf = new Map(
+    [...byPeriod.values()].map((o) => [o.period, o.lines > 0 ? preciseSum(o.sales) : null]), // no actuals -> gap, not zero
+  );
   return [...byPeriod.values()]
     .sort((a, b) => a.period.localeCompare(b.period))
-    .map((o) => ({
-      period: o.period,
-      label: `${cal.get(o.period).month_label} ${String(cal.get(o.period).fiscal_year).slice(2)}`,
-      actual: o.lines > 0 ? preciseSum(o.sales) : null, // no actuals -> gap, not zero
-      budget: preciseSum(o.budget),
-    }))
-    .map((r) => ({ ...r, vsBudget: r.actual === null ? null : growth(r.actual, r.budget) }));
+    .map((o) => {
+      const actual = actualOf.get(o.period);
+      const budget = filtered ? null : preciseSum(o.budget);
+      const py = actualOf.get(shiftMonths(o.period, -12)) ?? null;
+      return {
+        period: o.period,
+        label: `${cal.get(o.period).month_label} ${String(cal.get(o.period).fiscal_year).slice(2)}`,
+        actual,
+        budget,
+        py,
+        vsBudget: actual === null || budget === null ? null : growth(actual, budget),
+        vsPy: actual === null || py === null ? null : growth(actual, py),
+      };
+    });
 }
 
-/** Actual and budget summed over the given months of a monthlyTrend series. */
+/** Actual, budget and prior year summed over the given months of a monthlyTrend series. */
 export function trendWindowTotal(rows, months) {
   const inWindow = rows.filter((r) => months.includes(r.period));
   const actual = preciseSum(inWindow.map((r) => r.actual));
-  const budget = preciseSum(inWindow.map((r) => r.budget));
-  return { actual, budget, vsBudget: growth(actual, budget) };
+  const budget = inWindow.some((r) => r.budget === null) ? null : preciseSum(inWindow.map((r) => r.budget));
+  const py = inWindow.some((r) => r.py === null) ? null : preciseSum(inWindow.map((r) => r.py));
+  return {
+    actual,
+    budget,
+    py,
+    vsBudget: budget === null ? null : growth(actual, budget),
+    vsPy: py === null ? null : growth(actual, py),
+  };
 }
 
 function groupTotals(rows, months, keyFn, fields, region) {
@@ -303,8 +349,9 @@ export function openOrdersTop(data, region, n = 10) {
 /* ------------------------------------------------------------------ region split */
 
 /** One monthly sales-vs-budget series per region (small multiples). */
-export function trendByRegion(data, regions, calendar) {
-  return regions.map((region) => ({ region, rows: monthlyTrend(data, region, calendar) }));
+export function trendByRegion(data, regions, calendar, filter = {}) {
+  const series = regions.map((region) => ({ region, rows: monthlyTrend(data, region, calendar, filter) }));
+  return series.some((x) => x.rows === null) ? null : series;
 }
 
 /**
