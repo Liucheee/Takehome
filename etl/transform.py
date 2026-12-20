@@ -13,8 +13,14 @@ from typing import Dict, List, Optional, Tuple
 
 import pandas as pd
 
-from .config import JOIN_TOTAL_TOLERANCE, SLOW_MOVER_MAX_TURNS, SLOW_MOVERS_PUBLISHED
+from .config import (
+    JOIN_TOTAL_TOLERANCE,
+    OPEN_ORDERS_PUBLISHED_PER_REGION,
+    SLOW_MOVER_MAX_TURNS,
+    SLOW_MOVERS_PUBLISHED,
+)
 from .dq import DQReport, exact_sum
+from .open_orders import FLAG_COLUMNS, LAYERS, classify_open_lines
 
 STAGE = "transform"
 UNMAPPED = "Unmapped"
@@ -401,11 +407,73 @@ def build_inventory(t: Dict[str, pd.DataFrame]) -> Dict[str, pd.DataFrame]:
     return {"by_class": by_class, "slow_movers": slow.reset_index(drop=True)}
 
 
+def build_open_orders(t: Dict[str, pd.DataFrame], customers: pd.DataFrame, report: DQReport) -> Dict[str, pd.DataFrame]:
+    """Open order book split into credibility layers, plus the largest orders for review."""
+    o = classify_open_lines(t["FactTable"]).rename(
+        columns={"Region": "region", "CustKey": "customer_id", "Open Order Amount": "amount"}
+    )
+    layers = _agg(o, ["period", "region", "layer"], dict(amount=("amount", "sum"), lines=("amount", "size")))
+    layers["layer_order"] = layers["layer"].map({name: i + 1 for i, name in enumerate(LAYERS)})
+    layers = layers.sort_values(["period", "region", "layer_order"]).drop(columns="layer_order")
+
+    o["flagged_amount"] = o["amount"].where(o["layer"] != "recent", 0.0)
+    flagged = {f: (f, "sum") for f in FLAG_COLUMNS}
+    orders = _agg(
+        o,
+        ["Order Number", "region", "customer_id"],
+        dict(
+            first_period=("period", "min"),
+            last_period=("period", "max"),
+            amount=("amount", "sum"),
+            flagged_amount=("flagged_amount", "sum"),
+            lines=("amount", "size"),
+            **flagged,
+        ),
+    )
+    orders = safe_join(
+        orders,
+        customers[["customer_id", "name"]],
+        left_on=["customer_id"],
+        right_on=["customer_id"],
+        name="open_orders_to_customer",
+        report=report,
+        measures=["amount"],
+        fill={"name": UNMAPPED},
+    )
+    # Flags per order: which rules caught at least one of its lines.
+    labels = dict(zip(FLAG_COLUMNS, LAYERS))
+    orders["flags"] = orders[FLAG_COLUMNS].apply(
+        lambda r: ", ".join(labels[f] for f in FLAG_COLUMNS if r[f] > 0), axis=1
+    )
+    top = (
+        orders.sort_values("amount", ascending=False)
+        .groupby("region", sort=True)
+        .head(OPEN_ORDERS_PUBLISHED_PER_REGION)
+        .rename(columns={"Order Number": "order_number", "name": "customer"})
+    )
+    top = top[
+        [
+            "order_number",
+            "region",
+            "customer_id",
+            "customer",
+            "first_period",
+            "last_period",
+            "amount",
+            "flagged_amount",
+            "lines",
+            "flags",
+        ]
+    ]
+    return {"layers": layers.reset_index(drop=True), "top": top.reset_index(drop=True)}
+
+
 def transform(t: Dict[str, pd.DataFrame], report: DQReport) -> Dict[str, pd.DataFrame]:
     lines = _enrich_sales_lines(t, report)
     customers = build_customers(t, report)
     exp_group, exp_account = build_expenses(t, report)
     inv = build_inventory(t)
+    open_book = build_open_orders(t, customers, report)
 
     m = dict(sales=("sales", "sum"), margin=("margin", "sum"))
     out = {
@@ -420,6 +488,8 @@ def transform(t: Dict[str, pd.DataFrame], report: DQReport) -> Dict[str, pd.Data
         "ar_accounts": build_ar(t, customers, report),
         "inventory_by_class": inv["by_class"],
         "inventory_slow_movers": inv["slow_movers"],
+        "open_orders_layers": open_book["layers"],
+        "open_orders_top": open_book["top"],
     }
     report.gate(STAGE)
     return out

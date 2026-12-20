@@ -74,6 +74,7 @@ def raw_control_totals(raw: Dict[str, pd.DataFrame]) -> Dict[str, float]:
         "sales_quantity": _raw_sum(f, "Sales Quantity"),
         "sales_lines": int(f["Sales Amount"].notna().sum()),
         "open_order_amount": _raw_sum(f, "Open Order Amount"),
+        "open_order_lines": int(f["Open Order Amount"].notna().sum()),
         "budget_amount": _raw_sum(raw["Budget"], "Budget Amount"),
         "expense_actual": _raw_sum(raw["Expenses"], "ExpenseActual"),
         "expense_budget": _raw_sum(raw["Expenses"], "ExpenseBudget"),

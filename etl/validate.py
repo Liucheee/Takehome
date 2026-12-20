@@ -20,6 +20,8 @@ Checks (blocking unless marked warning):
       per customer in CustomerMap (so AR is never double counted)
   V10 AR summary and AR ageing tables agree with each other
   V11 HistoryFlag agrees with the months that hold actuals (warning)
+  V12 open order lines that look unreliable: exact duplicate copies and lines
+      larger than the item has ever invoiced (warnings; see etl/open_orders.py)
 
 ``validate`` runs them in this order; each group of checks has its own function.
 """
@@ -32,7 +34,8 @@ from typing import Dict, List, Set, Tuple
 import pandas as pd
 
 from .config import AMOUNT_TOLERANCE, TABLES, TableSpec
-from .dq import DQReport
+from .dq import DQReport, exact_sum
+from .open_orders import classify_open_lines, latest_actuals_period
 
 STAGE = "validate"
 MONTH_RE = re.compile(r"^\d{4}-\d{2}-01$")
@@ -542,6 +545,37 @@ def _check_history_flag(tables: Dict[str, pd.DataFrame], report: DQReport) -> No
 # --------------------------------------------------------------------------
 
 
+def _check_open_orders(fact: pd.DataFrame, report: DQReport) -> None:
+    """V12: flag open lines that inflate the order book.  Warnings: the source is reported as delivered."""
+    o = classify_open_lines(fact)
+    total = exact_sum(o["Open Order Amount"].tolist())
+    for flag, check_id, desc in [
+        (
+            "is_duplicate",
+            "V12.open_duplicate",
+            "no open line is an exact copy of another (same order, item, month, amount)",
+        ),
+        (
+            "is_oversized",
+            "V12.open_oversized",
+            "no open line is larger than the largest line its item has ever invoiced",
+        ),
+    ]:
+        hit = o[o[flag]]
+        amount = exact_sum(hit["Open Order Amount"].tolist())
+        report.check(
+            STAGE,
+            check_id,
+            desc,
+            hit.empty,
+            severity="warning",
+            rows=len(hit),
+            amount=round(amount, 2),
+            share_of_open_book=round(amount / total, 4) if total else 0.0,
+            latest_actuals_period=latest_actuals_period(fact),
+        )
+
+
 def validate(raw: Dict[str, pd.DataFrame], report: DQReport) -> Tuple[Dict[str, pd.DataFrame], pd.DataFrame]:
     """Type, de-duplicate and check every table.  Returns the typed tables and the de-duplication log."""
     tables: Dict[str, pd.DataFrame] = {}
@@ -573,6 +607,7 @@ def validate(raw: Dict[str, pd.DataFrame], report: DQReport) -> Tuple[Dict[str, 
     _check_references(tables, report)
     _check_receivables(tables["ARSummary"], tables["ARSummary-1"], report)
     _check_history_flag(tables, report)
+    _check_open_orders(tables["FactTable"], report)
 
     report.gate(STAGE)
     log_df = pd.concat(dedupe_log, ignore_index=True) if dedupe_log else pd.DataFrame()

@@ -35,6 +35,11 @@ SLOW_MOVER_MAX_TURNS = 3
 # How many of the largest slow movers (by stock value) are published.
 SLOW_MOVERS_PUBLISHED = 15
 
+# Open order lines this many months or more older than the latest actuals month are "stale".
+OPEN_ORDER_STALE_MONTHS = 6
+# How many of the largest open orders are published per region for review.
+OPEN_ORDERS_PUBLISHED_PER_REGION = 10
+
 
 @dataclass(frozen=True)
 class TableSpec:

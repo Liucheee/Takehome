@@ -13,6 +13,8 @@ import {
   monthlyTrend,
   openOrderBook,
   openOrderSummary,
+  openOrdersTop,
+  OPEN_LAYERS,
   receivablesSummary,
   reconcileView,
   regionsOf,
@@ -140,10 +142,12 @@ describe.skipIf(!haveData)("published pipeline output", () => {
     }
   });
 
-  it("split by region: open-order stacks add up to each month's total", () => {
+  it("open-order stacks (by region and by layer) add up to each month's total", () => {
     for (const r of openOrderBook(data, ALL)) {
       const parts = allRegions.reduce((s, reg) => s + (r[reg] ?? 0), 0);
       expect(Math.abs(parts - r.amount), r.period).toBeLessThan(0.01);
+      const layers = OPEN_LAYERS.reduce((s, l) => s + (r[l.key] ?? 0), 0);
+      expect(Math.abs(layers - r.amount), r.period).toBeLessThan(0.01);
     }
   });
 
@@ -194,14 +198,26 @@ describe.skipIf(!haveData)("published pipeline output", () => {
     expect(inv.slow).toBeCloseTo(slow, 6);
   });
 
-  it("openOrderSummary: stale = order months 6+ before the latest actuals month", () => {
-    const book = openOrderBook(data, ALL);
-    const latest = latestActualPeriod(data.calendar, data.region_month);
-    const open = openOrderSummary(book, latest);
-    expect(open.total).toBeCloseTo(sum(book.map((r) => r.amount)), 6);
-    expect(open.stale).toBeCloseTo(sum(book.filter((r) => r.period < shiftMonths(latest, -5)).map((r) => r.amount)), 6);
+  it("openOrderSummary: layers add up to the reported total, which equals the input total", () => {
+    const open = openOrderSummary(data, ALL);
+    expect(Math.abs(open.total - manifest.input_control_totals.open_order_amount)).toBeLessThan(1);
+    expect(open.total).toBeCloseTo(sum(open.layers.map((l) => l.amount)), 6);
+    expect(open.flagged + open.unflagged).toBeCloseTo(open.total, 6);
+    expect(open.flagged).toBeCloseTo(open.duplicateOrOversized + open.lapsed, 6);
+    for (const region of allRegions) {
+      const book = openOrderBook(data, region);
+      expect(openOrderSummary(data, region).total).toBeCloseTo(sum(book.map((r) => r.amount)), 6);
+    }
     expect(shiftMonths("2012-05", -6)).toBe("2011-11");
     expect(shiftMonths("2012-01", -1)).toBe("2011-12");
+  });
+
+  it("openOrdersTop: largest first, only the selected regions", () => {
+    const top = openOrdersTop(data, ["Asia", "Europe"]);
+    expect(top.length).toBeLessThanOrEqual(10);
+    expect(top.every((r) => r.region === "Asia" || r.region === "Europe")).toBe(true);
+    top.slice(1).forEach((r, i) => expect(r.amount).toBeLessThanOrEqual(top[i].amount));
+    expect(top.every((r) => r.flagged_amount <= r.amount + 0.005)).toBe(true);
   });
 
   it("customerSummary: top 10, lost customers and decliners", () => {

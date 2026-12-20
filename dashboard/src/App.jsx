@@ -3,7 +3,7 @@ import { loadVerifiedData } from "./data/integrity.js";
 import {
   ALL,
   SLOW_MOVER_MAX_TURNS,
-  STALE_ORDER_MONTHS,
+  OPEN_LAYERS,
   actualPeriods,
   comparisonWindow,
   compareBy,
@@ -18,6 +18,7 @@ import {
   monthlyTrend,
   openOrderBook,
   openOrderSummary,
+  openOrdersTop,
   primaryRegion,
   receivablesSummary,
   reconcileView,
@@ -28,7 +29,7 @@ import {
   trendByRegion,
 } from "./data/metrics.js";
 import { STATUS, money, pct, percentDiff, full, status } from "./format.js";
-import { regionColors, useTheme } from "./theme.js";
+import { openLayerColors, regionColors, useTheme } from "./theme.js";
 import { Card, Delta, InlineBar, StatTile, StatusChip } from "./components/ui.jsx";
 import {
   ChangeBars,
@@ -123,6 +124,7 @@ function Dashboard({ manifest, dqReport, data, checks }) {
   const opexGroups = useMemo(() => expenseByGroupSplit(data, win, splitRegions), [data, win, splitRegions]);
   const opexAccounts = useMemo(() => expenseAccounts(data, win), [data, win]);
   const openBook = useMemo(() => openOrderBook(data, region), [data, region]);
+  const openTop = useMemo(() => openOrdersTop(data, region), [data, region]);
 
   // Fail closed: if the view's own totals disagree, show no numbers.
   if (viewFailures.length) {
@@ -138,9 +140,12 @@ function Dashboard({ manifest, dqReport, data, checks }) {
   // AR + inventory are undated snapshots: shown company-wide, independent of filters.
   const ar = receivablesSummary(data.ar_accounts);
   const inv = inventorySummary(data.inventory_by_class);
-  const open = openOrderSummary(openBook, latest);
+  const open = openOrderSummary(data, region);
+  const layerKeys = OPEN_LAYERS.map((l) => l.key);
+  const layerColors = openLayerColors(t, layerKeys);
+  const layerLabels = Object.fromEntries(OPEN_LAYERS.map((l) => [l.key, l.label]));
   const cust = customerSummary(customers, k.sales, k.pySales);
-  const attention = buildAttention({ k, win, regionsTbl, products, opexAccounts, open, ar, inv, region, cust });
+  const attention = buildAttention({ k, win, regionsTbl, products, opexAccounts, open, ar, inv, region, cust, latest });
 
   const maxCust = Math.max(...cust.top10.map((c) => c.sales), 1);
   const pyRegion = primaryRegion(data.customer_month, win.py, region); // where lost customers used to buy
@@ -254,12 +259,16 @@ function Dashboard({ manifest, dqReport, data, checks }) {
           <span className="muted">{pct(k.contributionPct, 1, false)} of sales</span>
           <Delta value={k.contributionChange} text={money(k.contributionChange)} suffix="vs prior year" />
         </StatTile>
-        <StatTile label="Open order book" value={money(open.total)}>
+        <StatTile label="Open order book, reported" value={money(open.total)}>
           <span className="muted">{label}, all order months</span>
           <Delta
-            value={-open.stale}
-            text={`${pct(open.staleShare, 0, false)} dated ${STALE_ORDER_MONTHS}+ months before ${latest}`}
+            value={-open.flagged}
+            text={`${pct(open.flaggedShare, 0, false)} flagged`}
+            suffix="duplicate, oversized or customer not buying"
           />
+          <span className="muted">
+            {money(open.unflagged)} unflagged, of which {money(open.recent)} is recent
+          </span>
         </StatTile>
       </section>
 
@@ -658,7 +667,7 @@ function Dashboard({ manifest, dqReport, data, checks }) {
 
         <Card
           title="Open order book by order month (YYYYMM)"
-          subtitle={`${label} · ${money(open.total)} open, of which ${money(open.stale)} is dated ${STALE_ORDER_MONTHS}+ months before the latest actuals month (${latest})`}
+          subtitle={`${label} · ${money(open.total)} reported, ${money(open.flagged)} flagged (${pct(open.flaggedShare, 0, false)}). Each line counts once, in the first layer that applies. Age is measured from the latest actuals month (${latest}).`}
           className="span-2"
         >
           {split ? (
@@ -672,20 +681,79 @@ function Dashboard({ manifest, dqReport, data, checks }) {
               tooltipTitle="Open orders,"
             />
           ) : (
-            <Columns
+            <StackedColumns
               t={t}
               rows={openBook}
               x="period"
-              y="amount"
-              color={t.series1}
-              height={200}
-              labelFormat={(v) => (v > open.total * 0.05 ? money(v) : "")}
-              tooltipRows={(p) => [
-                [p.period, ""],
-                ["Open orders", full(p.amount)],
-              ]}
+              split={layerKeys}
+              colors={layerColors}
+              labels={layerLabels}
+              height={220}
+              tooltipTitle="Open orders,"
             />
           )}
+          <table className="tbl tbl-tight">
+            <thead>
+              <tr>
+                <th>Layer</th>
+                <th>Rule</th>
+                <th className="num">Amount</th>
+                <th className="num">Share</th>
+              </tr>
+            </thead>
+            <tbody>
+              {open.layers.map((l) => (
+                <tr key={l.key}>
+                  <td>
+                    <span className="sw" style={{ background: layerColors[l.key].color }} /> {l.label}
+                  </td>
+                  <td className="muted">{l.note}</td>
+                  <td className="num">{money(l.amount)}</td>
+                  <td className="num">{pct(l.share, 0, false)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <h3>Largest open orders</h3>
+          <div className="table-scroll">
+            <table className="tbl tbl-tight">
+              <thead>
+                <tr>
+                  <th>Order number</th>
+                  <th>Customer</th>
+                  <th>Region</th>
+                  <th>Order months (YYYYMM)</th>
+                  <th className="num">Lines</th>
+                  <th className="num">Amount</th>
+                  <th className="num">Flagged amount</th>
+                  <th>Flags</th>
+                </tr>
+              </thead>
+              <tbody>
+                {openTop.map((r) => (
+                  <tr key={`${r.order_number}|${r.region}|${r.customer_id}`}>
+                    <td>{r.order_number}</td>
+                    <td>{r.customer}</td>
+                    <td>{r.region}</td>
+                    <td>
+                      {r.first_period === r.last_period ? r.first_period : `${r.first_period} to ${r.last_period}`}
+                    </td>
+                    <td className="num">{r.lines.toLocaleString("en-GB")}</td>
+                    <td className="num">{money(r.amount)}</td>
+                    <td className="num">{money(r.flagged_amount)}</td>
+                    <td>
+                      {r.flags
+                        ? r.flags
+                            .split(", ")
+                            .map((f) => layerLabels[f] ?? f)
+                            .join("; ")
+                        : "None"}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </Card>
 
         <div id="dq" className="span-2">
@@ -717,12 +785,12 @@ function Dashboard({ manifest, dqReport, data, checks }) {
 
 /** Thresholds for the attention list (shares of the relevant total). */
 const LOST_CUSTOMER_SALES_SHARE = 0.05; // lost customers' prior-year sales above this share of prior-year sales
-const STALE_ORDER_SHARE = 0.25; // stale part of the open order book
+const FLAGGED_ORDER_SHARE = 0.25; // flagged part of the open order book
 const AR_OVERDUE_SHARE = 0.05; // receivables overdue 31+ days
 const SLOW_INVENTORY_SHARE = 0.3; // inventory value turning under SLOW_MOVER_MAX_TURNS a year
 
 /** Plain-language call-outs, ordered by severity. Every number comes from metrics.js. */
-function buildAttention({ k, win, regionsTbl, products, opexAccounts, open, ar, inv, region, cust }) {
+function buildAttention({ k, win, regionsTbl, products, opexAccounts, open, ar, inv, region, cust, latest }) {
   const out = [];
   if (cust.lostCount > 0 && cust.lostPyShare > LOST_CUSTOMER_SALES_SHARE) {
     out.push({
@@ -768,10 +836,10 @@ function buildAttention({ k, win, regionsTbl, products, opexAccounts, open, ar, 
     s: status(k.opexVsBudget, { higherIsBetter: false }),
     text: `Operating expenses are ${pct(k.opexVsBudget)} vs budget${opexAccounts[0]?.variance > 0 && region === ALL ? `. The largest overspend is ${opexAccounts[0].account} at ${money(opexAccounts[0].variance)}` : ""}.`,
   });
-  if (open.total > 0 && open.staleShare > STALE_ORDER_SHARE) {
+  if (open.total > 0 && open.flaggedShare > FLAGGED_ORDER_SHARE) {
     out.push({
       s: STATUS.critical,
-      text: `${money(open.stale)} of the ${money(open.total)} open order book (${pct(open.staleShare, 0, false)}) is ${STALE_ORDER_MONTHS}+ months old. Check whether these orders are still deliverable or should be cancelled.`,
+      text: `Open order book: ${money(open.total)} reported, but ${money(open.duplicateOrOversized)} is duplicate copies or lines larger than the item has ever invoiced, and ${money(open.lapsed)} is for customers with no sales in ${latest.slice(0, 4)}. Only ${money(open.recent)} is recent and unflagged. Review before using it as a sales pipeline.`,
     });
   }
   out.push({

@@ -18,6 +18,7 @@ from etl import config
 from etl.config import TableSpec
 from etl.dq import DataQualityError, DQReport
 from etl.load import _publish, reconcile
+from etl.open_orders import classify_open_lines
 from etl.pipeline import run
 from etl.transform import safe_join
 from etl.validate import resolve_duplicate_keys
@@ -75,6 +76,36 @@ def test_safe_join_preserves_rows_and_totals():
 
 def _blob(rows):
     return json.dumps({"dataset": "x", "columns": ["sales"], "rows": [[r] for r in rows]}).encode()
+
+
+def test_open_lines_get_exactly_one_layer_first_rule_wins():
+    def line(cls, period, order, item, cust, sales=None, open_amt=None):
+        return {
+            "row_class": cls,
+            "period": period,
+            "Order Number": order,
+            "Item-Branch Key": item,
+            "CustKey": cust,
+            "Sales Amount": sales,
+            "Open Order Amount": open_amt,
+        }
+
+    fact = pd.DataFrame(
+        [
+            line("invoiced", "2012-05", "1", "A", "c1", sales=100.0),  # latest actuals month; c1 buys in 2012
+            line("invoiced", "2011-03", "2", "A", "c2", sales=100.0),  # c2 last bought in 2011
+            line("open", "2012-04", "10", "A", "c1", open_amt=50.0),  # recent
+            line("open", "2012-04", "10", "A", "c1", open_amt=50.0),  # exact copy -> duplicate
+            line("open", "2012-04", "11", "A", "c1", open_amt=500.0),  # > item max 100 -> oversized
+            line("open", "2012-04", "12", "A", "c2", open_amt=50.0),  # lapsed customer
+            line("open", "2011-11", "13", "A", "c1", open_amt=50.0),  # 6 months old -> stale
+            line("open", "2011-12", "14", "A", "c1", open_amt=50.0),  # 5 months old -> recent
+            line("open", "2011-01", "15", "A", "c2", open_amt=900.0),  # oversized + lapsed + stale -> oversized
+        ]
+    )
+    o = classify_open_lines(fact)
+    assert o["layer"].tolist() == ["recent", "duplicate", "oversized", "lapsed", "stale", "recent", "oversized"]
+    assert len(o) == 7 and o["Open Order Amount"].sum() == 1650.0
 
 
 def test_reconcile_fails_when_output_total_drifts(monkeypatch):

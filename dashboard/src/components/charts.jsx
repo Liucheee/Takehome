@@ -113,13 +113,13 @@ export function TrendChart({ t, rows, win, title, subtitle }) {
 /* ---------------------------------------------------------------- diverging change bars */
 
 /** Legend for the region split: swatch beside text, text stays in text ink. */
-export function RegionLegend({ regions, colors }) {
+export function RegionLegend({ regions, colors, labels = {} }) {
   return (
     <p className="legend-note">
       {regions.map((r) => (
         <span key={r} className="legend-item">
           <span className="sw" style={{ background: colors[r].color }} />
-          {r}
+          {labels[r] ?? r}
         </span>
       ))}
     </p>
@@ -405,7 +405,8 @@ function ChangeBarsSplit({ t, data, title, subtitle, nameLabel, height, split, c
 }
 
 /** Columns stacked by region (open order book). */
-export function StackedColumns({ t, rows, x, split, colors, height = 200, tooltipTitle }) {
+export function StackedColumns({ t, rows, x, split, colors, labels = {}, height = 200, tooltipTitle }) {
+  const name = (r) => labels[r] ?? r;
   const [showTable, setShowTable] = useState(false);
   return (
     <>
@@ -420,7 +421,7 @@ export function StackedColumns({ t, rows, x, split, colors, height = 200, toolti
                 <th>{x}</th>
                 {split.map((r) => (
                   <th key={r} className="num">
-                    {r}
+                    {name(r)}
                   </th>
                 ))}
                 <th className="num">Total</th>
@@ -462,7 +463,9 @@ export function StackedColumns({ t, rows, x, split, colors, height = 200, toolti
                 <ChartTooltip
                   rows={(p) => [
                     [`${tooltipTitle} ${p[x]}: ${money(p.amount)}`, ""],
-                    ...split.filter((r) => Math.abs(p[r] ?? 0) >= 0.5).map((r) => [r, money(p[r]), colors[r].color]),
+                    ...split
+                      .filter((r) => Math.abs(p[r] ?? 0) >= 0.5)
+                      .map((r) => [name(r), money(p[r]), colors[r].color]),
                   ]}
                 />
               }
@@ -471,7 +474,7 @@ export function StackedColumns({ t, rows, x, split, colors, height = 200, toolti
               <Bar
                 key={r}
                 dataKey={r}
-                name={r}
+                name={name(r)}
                 stackId="s"
                 fill={colors[r].color}
                 stroke={t.surface}
@@ -483,7 +486,7 @@ export function StackedColumns({ t, rows, x, split, colors, height = 200, toolti
           </BarChart>
         </ResponsiveContainer>
       )}
-      <RegionLegend regions={split} colors={colors} />
+      <RegionLegend regions={split} colors={colors} labels={labels} />
     </>
   );
 }

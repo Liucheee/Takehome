@@ -47,7 +47,7 @@ The code in `etl/` has one module per step, and each step ends with a data-quali
 | Step | Module | What it does |
 |---|---|---|
 | 1. Extract | `extract.py` | Reads each CSV as text. Only `\N` counts as missing, and IDs stay IDs. Rejects rows with the wrong number of fields. Checks columns against the contract in `config.py`. Records each file's SHA-256 and row count. Takes the **input control totals** from the raw text before any cleaning. |
-| 2. Validate | `validate.py` | Converts types. Removes duplicate keys (see below). Proves the rules that Transform relies on: referential integrity, `Sales = Cost + Margin` on every line, `MonthlyRegionKey = Region_YYYYMM`, the fact row types, AR ageing agreeing with the AR summary, a contiguous calendar, and a budget row for every region and month. |
+| 2. Validate | `validate.py` | Converts types. Removes duplicate keys (see below). Proves the rules that Transform relies on: referential integrity, `Sales = Cost + Margin` on every line, `MonthlyRegionKey = Region_YYYYMM`, the fact row types, AR ageing agreeing with the AR summary, a contiguous calendar, and a budget row for every region and month. Warns about open order lines that look unreliable (see *Open order book* below). |
 | 3. Transform | `transform.py` | Builds the aggregates. Every join goes through `safe_join`, which first checks the lookup key is unique, then checks that the join added or lost no rows and changed no measure total. Budget is joined only after sales are aggregated to region × month, so it can never be repeated across sales lines. |
 | 4. Load | `load.py` | Writes compact columnar JSON. Re-reads every file and **reconciles each measure to the input control totals**, allowing for nothing beyond the worst-case rounding error. Writes `manifest.json` with checksums and control totals. Files are written to a staging folder and only swapped in when every check has passed. |
 
@@ -66,9 +66,9 @@ Any other duplicate key, where two rows share a key but carry different data, is
 
 ### Data-quality checks
 
-- **Pipeline:** about 280 checks across extract, validate, transform and load. The full list is in `output/audit/dq_checks.csv`. A failed check stops the run before anything is published.
+- **Pipeline:** about 290 checks across extract, validate, transform and load. The full list is in `output/audit/dq_checks.csv`. A failed check stops the run before anything is published.
 - **Browser** (`dashboard/src/data/integrity.js`): before rendering, the dashboard checks the SHA-256 and row count of every file. It re-adds every measure column and compares the result with both the manifest total and the **input total from the raw CSVs**. Any mismatch shows a "Dashboard blocked" screen instead of figures.
-- **View reconciliation** (`metrics.js`): every time a filter changes, the dashboard checks that the headline sales, margin and opex equal the totals in the product, channel, customer, region and expense-account breakdowns.
+- **View reconciliation** (`metrics.js`): every time a filter changes, the dashboard checks that the headline sales, margin and opex equal the totals in the product, channel, customer, region and expense-account breakdowns, and that the open order layers add up to the open orders in `region_month`.
 - The *Data quality and reconciliation* panel at the bottom of the dashboard shows these results.
 - **Tests:**
   - `tests/test_pipeline.py` corrupts copies of the CSVs: a conflicting duplicate key, a broken margin, a malformed row, text in a numeric field, and an orphan customer. Each test checks that the run fails and nothing is published.
@@ -77,7 +77,7 @@ Any other duplicate key, where two rows share a key but carry different data, is
 
 ### Output files (`dashboard/public/data/`, ~450 KB in total)
 
-The dashboard loads 11 small pre-aggregated files instead of the 12 MB fact table. Each file has only the detail its panel needs.
+The dashboard loads 13 small pre-aggregated files instead of the 12 MB fact table. Each file has only the detail its panel needs.
 
 | File | Detail level |
 |---|---|
@@ -85,6 +85,8 @@ The dashboard loads 11 small pre-aggregated files instead of the 12 MB fact tabl
 | `product_month`, `channel_month`, `customer_month` | month × region × product group / segment / customer |
 | `expense_month`, `expense_account_month` | month × region × account group; month × account |
 | `ar_accounts`, `inventory_by_class`, `inventory_slow_movers` | undated snapshot positions |
+| `open_orders_layers` | order month × region × credibility layer: open amount and lines (reconciled to the input open-order total and line count) |
+| `open_orders_top` | the 10 largest open orders per region, with the flags that apply to them |
 | `customers`, `calendar` | lookup tables for the dashboard |
 | `manifest.json`, `dq_report.json` | checksums, control totals and the full check results |
 
@@ -106,7 +108,17 @@ The dashboard loads 11 small pre-aggregated files instead of the 12 MB fact tabl
 - **Gross margin** is Sales Amount minus Sales Cost Amount. **Margin after opex** is gross margin minus operating expenses from `Expenses.csv`.
 - **Amounts** are in the common sample currency, with no currency symbol.
 - **Receivables and inventory** have no snapshot date. They are shown as undated, company-wide positions and the filters do not affect them.
-- **Open order book** is the *Open Order Amount* on open orders, grouped by the order line's `YYYYMM`.
+- **Open order book** is the *Open Order Amount* on open orders, grouped by the order line's `YYYYMM`. The tile shows the reported total and how much of it is flagged. The chart stacks each month by credibility layer (or by region in split mode). Each line counts once, in the first layer that applies (`etl/open_orders.py`):
+
+  | Layer | Rule | All regions |
+  |---|---|---|
+  | Duplicate copy | same order, item, month and amount as another open line | 751K (7 lines) |
+  | Larger than item ever invoiced | above the item's largest invoiced line | 3.28M (110 lines) |
+  | Customer not buying | customer has no invoiced sales in the latest actuals year (2012) | 1.01M (364 lines) |
+  | 6+ months old | none of the above, but 6 or more months before the latest actuals month | 967K (728 lines) |
+  | Recent, no flag | none of the above | 34K (86 lines) |
+
+  These are review flags, not corrections. The reported total is unchanged and still reconciles to the source. The pipeline logs the duplicate and oversized lines as warnings (`V12`). A table lists the largest open orders so they can be followed up.
 
 ### Things noticed in the data
 
@@ -119,7 +131,7 @@ The dashboard loads 11 small pre-aggregated files instead of the 12 MB fact tabl
   The pipeline checks that amounts appear only on the right kind of row.
 - **Regional expenses look allocated, not booked locally.** Every region shows exactly the same expense variance against budget in every month. Judge cost control at company level.
 - **Sales are concentrated and swing a lot from year to year.** One customer bought 9.2M in 2011 and nothing so far in 2012, and regional growth rates swing hugely. The dashboard flags customers lost and shows growth off a tiny base as ">+999%".
-- **The open-order book looks stale.** Most of it is dated Sep–Nov 2011.
+- **The open-order book looks stale and inflated.** 97% of the 6.04M is dated Sep–Nov 2011, and 5.04M (83%) is duplicate copies, lines larger than the item has ever invoiced, or orders from customers with no 2012 sales. Two customers (Paracel and Renegade info Crew) hold 4.1M of it. Cancellations stop completely from December 2011, which suggests the old orders were never cleaned up rather than being real backlog.
 - `AccountMaster` lists 52 balance-sheet accounts whose group is not in `AccountGroupMaster`. No expenses are booked to them, so this is a warning, not a failure.
 
 ### Deliberately not used
@@ -131,7 +143,7 @@ The dashboard loads 11 small pre-aggregated files instead of the 12 MB fact tabl
 ## Repository layout
 
 ```
-etl/                 Python pipeline (config, extract, validate, transform, load, pipeline)
+etl/                 Python pipeline (config, extract, validate, transform, load, pipeline, open_orders)
 tests/               pipeline tests (pytest)
 dashboard/           React + Vite + Recharts dashboard
   src/data/          integrity.js (browser DQ gate), metrics.js (all calculations)

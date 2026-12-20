@@ -72,3 +72,12 @@ export function useTheme() {
   }, []);
   return dark ? THEMES.dark : THEMES.light;
 }
+
+/**
+ * Open order layers are ordered from most to least doubtful, so they use one sequential
+ * hue (ordinal ramp): the most doubtful layer is the most prominent step in each mode.
+ */
+export function openLayerColors(t, layerKeys) {
+  const steps = [5, 4, 3, 1, 0]; // ordinal indices; the ramp is stepped separately for dark mode
+  return Object.fromEntries(layerKeys.map((k, i) => [k, { color: t.ordinal[steps[i]] }]));
+}

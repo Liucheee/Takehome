@@ -10,8 +10,31 @@ export const ALL = "All regions";
 
 /** Inventory turning fewer times a year than this is a slow mover. Must match SLOW_MOVER_MAX_TURNS in etl/config.py. */
 export const SLOW_MOVER_MAX_TURNS = 3;
-/** Open orders dated this many months or more before the latest actuals month count as stale. */
+/** Open orders dated this many months or more before the latest actuals month count as stale. Must match OPEN_ORDER_STALE_MONTHS in etl/config.py. */
 export const STALE_ORDER_MONTHS = 6;
+
+/**
+ * Credibility layers of the open order book, in the order the pipeline assigns them
+ * (etl/open_orders.py): each line sits in the first layer whose rule it meets.
+ * The first three are "flagged"; stale and recent lines carry no specific flag.
+ */
+export const OPEN_LAYERS = [
+  { key: "duplicate", label: "Duplicate copy", flagged: true, note: "exact copy of another open line" },
+  {
+    key: "oversized",
+    label: "Larger than item ever invoiced",
+    flagged: true,
+    note: "bigger than the item's largest invoiced line",
+  },
+  {
+    key: "lapsed",
+    label: "Customer not buying",
+    flagged: true,
+    note: "customer has no sales in the latest actuals year",
+  },
+  { key: "stale", label: `${STALE_ORDER_MONTHS}+ months old`, flagged: false, note: "no other flag, but old" },
+  { key: "recent", label: "Recent, no flag", flagged: false, note: "no flag" },
+];
 
 /** Months that have actuals (HistoryFlag = 1 AND sales recorded), oldest first. */
 export function actualPeriods(calendar, regionMonth) {
@@ -253,17 +276,28 @@ export function expenseAccounts(data, win) {
     .sort((a, b) => b.variance - a.variance);
 }
 
-/** Open order amount by order month; each row also carries one field per region (for the split view). */
+/**
+ * Open order amount by order month. Each row carries one field per layer (default view)
+ * and one per region (split view); both add back to ``amount``.
+ */
 export function openOrderBook(data, region) {
-  const rows = data.region_month.filter((r) => inRegion(region)(r) && r.open_lines > 0);
   const byPeriod = new Map();
-  rows.forEach((r) => {
+  data.open_orders_layers.filter(inRegion(region)).forEach((r) => {
     const o = byPeriod.get(r.period) || { period: r.period, amount: 0 };
-    o.amount += r.open_orders;
-    o[r.region] = (o[r.region] || 0) + r.open_orders;
+    o.amount += r.amount;
+    o[r.layer] = (o[r.layer] || 0) + r.amount;
+    o[r.region] = (o[r.region] || 0) + r.amount;
     byPeriod.set(r.period, o);
   });
   return [...byPeriod.values()].sort((a, b) => a.period.localeCompare(b.period));
+}
+
+/** Largest open orders in the selection, for review (the pipeline publishes the top few per region). */
+export function openOrdersTop(data, region, n = 10) {
+  return data.open_orders_top
+    .filter(inRegion(region))
+    .sort((a, b) => b.amount - a.amount)
+    .slice(0, n);
 }
 
 /* ------------------------------------------------------------------ region split */
@@ -400,12 +434,29 @@ export function inventorySummary(inventoryByClass) {
   };
 }
 
-/** Open order book total and the part dated STALE_ORDER_MONTHS or more before the latest actuals month. */
-export function openOrderSummary(openBook, latestPeriod) {
-  const staleBefore = shiftMonths(latestPeriod, -STALE_ORDER_MONTHS);
-  const total = preciseSum(openBook.map((r) => r.amount));
-  const stale = preciseSum(openBook.filter((r) => r.period <= staleBefore).map((r) => r.amount));
-  return { total, stale, staleShare: ratio(stale, total) };
+/** Open order book: reported total, each layer, and the flagged vs unflagged split. */
+export function openOrderSummary(data, region) {
+  const rows = data.open_orders_layers.filter(inRegion(region));
+  const of = (pred) => preciseSum(rows.filter(pred).map((r) => r.amount));
+  const total = of(() => true);
+  const layers = OPEN_LAYERS.map((l) => {
+    const amount = of((r) => r.layer === l.key);
+    return { ...l, amount, share: ratio(amount, total) };
+  });
+  const flaggedKeys = new Set(OPEN_LAYERS.filter((l) => l.flagged).map((l) => l.key));
+  const flagged = of((r) => flaggedKeys.has(r.layer));
+  const amountOf = (key) => layers.find((l) => l.key === key).amount;
+  return {
+    total,
+    layers,
+    flagged,
+    flaggedShare: ratio(flagged, total),
+    unflagged: total - flagged,
+    stale: amountOf("stale"),
+    recent: amountOf("recent"),
+    duplicateOrOversized: amountOf("duplicate") + amountOf("oversized"),
+    lapsed: amountOf("lapsed"),
+  };
 }
 
 /**
@@ -456,6 +507,14 @@ export function reconcileView(data, win, region) {
       tol,
     ],
   ];
+  // Open order book: the layer breakdown must equal the open orders in region_month (all order months).
+  const openLayers = data.open_orders_layers.filter(inRegion(region));
+  checks.push([
+    "Open order layers = open orders by region and month",
+    preciseSum(openLayers.map((r) => r.amount)),
+    preciseSum(data.region_month.filter(inRegion(region)).map((r) => r.open_orders)),
+    tolFor(openLayers.length),
+  ]);
   // The region split must add back to the total for the selection (no region lost or counted twice).
   const regions = [...new Set(data.region_month.filter(inRegion(region)).map((r) => r.region))];
   checks.push([
