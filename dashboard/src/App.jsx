@@ -227,7 +227,6 @@ function Dashboard({ manifest, dqReport, data, checks }) {
   const pyRegion = primaryRegion(data.customer_month, win.py, region); // where lost customers used to buy
   const maxOpex = Math.max(...opexGroups.map((g) => g.actual), 1);
   const channelRows = [...channels].sort((a, b) => b.sales - a.sales);
-  const maxChannel = Math.max(...channelRows.map((c) => c.sales), 1);
 
   return (
     <div className="page">
@@ -530,7 +529,7 @@ function Dashboard({ manifest, dqReport, data, checks }) {
               <thead>
                 <tr>
                   <th>Channel</th>
-                  <th>Sales</th>
+                  <th>Sales (share of total)</th>
                   <th className="num">Sales vs prior year</th>
                   <th className="num">Gross margin %</th>
                   <th className="num">Gross margin vs prior year</th>
@@ -547,18 +546,21 @@ function Dashboard({ manifest, dqReport, data, checks }) {
                       </td>
                       <td>
                         <div className="bar-cell">
+                          {/* Bar runs 0–100% of total sales in the selection, so its length is the channel's share. */}
                           {split ? (
                             <InlineStack
                               row={c}
                               split={splitRegions}
                               colors={colors}
-                              max={maxChannel}
+                              max={k.sales}
                               field={(r) => `sales:${r}`}
                             />
                           ) : (
-                            <InlineBar value={c.sales} max={maxChannel} color={t.series1} />
+                            <InlineBar value={c.sales} max={k.sales} color={t.series1} />
                           )}
-                          <span>{money(c.sales)}</span>
+                          <span>
+                            {money(c.sales)} <span className="muted">({pct(ratio(c.sales, k.sales), 1, false)})</span>
+                          </span>
                         </div>
                       </td>
                       <td className="num">
