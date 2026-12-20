@@ -8,6 +8,7 @@ import {
   compareBySplit,
   copiedMonths,
   customerSummary,
+  expenseAccounts,
   inventorySummary,
   kpis,
   latestActualPeriod,
@@ -16,7 +17,6 @@ import {
   openOrderSummary,
   openOrdersTop,
   productDrivers,
-  productMonthOnMonth,
   OPEN_LAYERS,
   receivablesSummary,
   reconcileView,
@@ -322,29 +322,13 @@ describe.skipIf(!haveData)("published pipeline output", () => {
     expect(lazy).toEqual(["product_customer_month", "product_item_month"]);
   });
 
-  it("productMonthOnMonth: largest absolute change between the month and the month before", () => {
-    for (const sel of [ALL, ["Europe"], ["Americas", "Asia"]]) {
-      const m = productMonthOnMonth(data, "2012-05", sel);
-      expect(m.previous).toBe("2012-04");
-      const salesOf = (period, group) =>
-        sum(
-          data.product_month
-            .filter((r) => r.period === period && r.product_group === group)
-            .filter((r) => sel === ALL || sel.includes(r.region))
-            .map((r) => r.sales),
-        );
-      for (const r of m.rows) {
-        expect(r.sales).toBeCloseTo(salesOf("2012-05", r.key), 6);
-        expect(r.prevSales).toBeCloseTo(salesOf("2012-04", r.key), 6);
-      }
-      expect(Math.abs(m.top.change)).toBe(Math.max(...m.rows.map((r) => Math.abs(r.change))));
-      // the month-on-month changes add up to the change in total sales
-      const k = (p) => kpis(data, { cur: [p], py: [] }, sel).sales;
-      expect(Math.abs(sum(m.rows.map((r) => r.change)) - (k("2012-05") - k("2012-04")))).toBeLessThan(0.5);
-    }
-    const first = productMonthOnMonth(data, data.calendar[0].period, ALL);
-    expect(first.hasPrevious).toBe(false);
-    expect(first.top).toBeNull();
+  it("month overspend: the largest account variance in one month, as the tile shows it", () => {
+    const rows = expenseAccounts(data, { cur: ["2012-05"], py: [] });
+    const month = data.expense_account_month.filter((r) => r.period === "2012-05");
+    const variance = (r) => r.actual - r.budget;
+    const max = Math.max(...month.map(variance));
+    expect(rows[0].variance).toBeCloseTo(max, 6);
+    expect(sum(rows.map((r) => r.variance))).toBeCloseTo(sum(month.map(variance)), 6);
   });
 
   it("customerSummary: top 10, lost customers and decliners", () => {

@@ -22,7 +22,6 @@ import {
   openOrderSummary,
   openOrdersTop,
   primaryRegion,
-  productMonthOnMonth,
   productDrivers,
   receivablesSummary,
   reconcileView,
@@ -198,12 +197,14 @@ function Dashboard({ manifest, dqReport, data, checks }) {
   const inv = inventorySummary(data.inventory_by_class);
   const open = openOrderSummary(data, region);
   const copies = copiedMonths(data, win.cur);
-  const mom = productMonthOnMonth(data, period, region);
+  // Largest operating expense overspend in the selected month (account detail is company-wide).
+  const monthOverspends = expenseAccounts(data, { cur: [period], py: [] });
+  const worstOverspend = monthOverspends[0]?.variance > 0 ? monthOverspends[0] : null;
+  const nextOverspend = monthOverspends[1]?.variance > 0 ? monthOverspends[1] : null;
   const monthName = (p) => {
     const c = calendar.find((x) => x.period === p);
     return c ? `${c.month_label} ${c.fiscal_year}` : p;
   };
-  const periodCopy = copiedMonths(data, [period])[0];
   const layerKeys = OPEN_LAYERS.map((l) => l.key);
   const layerColors = openLayerColors(t, layerKeys);
   const layerLabels = Object.fromEntries(OPEN_LAYERS.map((l) => [l.key, l.label]));
@@ -349,33 +350,30 @@ function Dashboard({ manifest, dqReport, data, checks }) {
           <Delta value={k.contributionChange} text={money(k.contributionChange)} suffix="vs prior year" />
         </StatTile>
         <StatTile
-          label="Largest product group change, month on month"
-          value={mom.top ? mom.top.key : "Not available"}
+          label={`Largest operating expense overspend, ${monthName(period)}`}
+          value={worstOverspend ? worstOverspend.account : "None"}
           textValue
         >
-          {mom.top ? (
+          {worstOverspend ? (
             <>
               <Delta
-                value={mom.top.change}
-                text={`${money(mom.top.change)} (${pct(mom.top.changePct)})`}
-                suffix={`${monthName(mom.period)} vs ${monthName(mom.previous)}`}
+                value={worstOverspend.variance}
+                higherIsBetter={false}
+                text={`${money(worstOverspend.variance)}${worstOverspend.variancePct === null ? "" : ` (${pct(worstOverspend.variancePct)})`}`}
+                suffix="over budget"
               />
               <span className="muted">
-                {money(mom.top.sales)} vs {money(mom.top.prevSales)} · {label}
+                {money(worstOverspend.actual)} actual vs {money(worstOverspend.budget)} budget · {worstOverspend.group}
               </span>
-              {mom.rows[1] && (
+              {nextOverspend && (
                 <span className="muted">
-                  Next: {mom.rows[1].key} ({money(mom.rows[1].change)})
+                  Next: {nextOverspend.account} ({money(nextOverspend.variance)})
                 </span>
               )}
-              {periodCopy && (
-                <span className="muted">
-                  ⚠ {monthName(period)} repeats {periodCopy.match_period}
-                </span>
-              )}
+              <span className="muted">{region === ALL ? "All regions" : "Company-wide (no region detail)"}</span>
             </>
           ) : (
-            <span className="muted">No month before {monthName(period)} in the data</span>
+            <span className="muted">No account is over budget in {monthName(period)}</span>
           )}
         </StatTile>
       </section>

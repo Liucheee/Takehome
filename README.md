@@ -105,7 +105,7 @@ The dashboard loads 15 small pre-aggregated files instead of the 12 MB fact tabl
   - customer rows show their region.
 
   Each region keeps the same colour everywhere, whatever is selected.
-- **Largest product group change, month on month.** The fifth headline tile names the product group whose sales changed most (up or down) between the selected reporting month and the month before, with the runner-up. It follows the region filter, and always compares single months whatever the Year to date / Month toggle says. It warns when the selected month is a copied month.
+- **Largest operating expense overspend.** The fifth headline tile names the account furthest over budget (actual minus budget) in the selected reporting month, with the runner-up. Expense accounts are not split by region in the source, so this figure is company-wide and the tile says so when a region is selected.
 - **Monthly sales by channel and product group.** The *Channel* and *Product group* filters on the monthly sales chart show the trend for one channel, one product group, or both together. Budget exists only by region and month, so a filtered trend is compared with the same month a year earlier instead, and the chart says so. Both filters together use the customer-level detail file, so that combination is available once it has loaded.
 - **Shareable views.** The filter state is kept in the URL, e.g. `?regions=Asia,Europe&split=1&channel=Bottle%20Shops&group=Alcoholic%20Beverages`.
 - **Region checks in the browser.** Each time the filters change, the dashboard checks that the regional pieces add up to the totals shown.

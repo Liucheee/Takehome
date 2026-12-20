@@ -653,20 +653,6 @@ export function productDrivers(data, win, region, group, n = 5) {
 }
 
 /**
- * Product group sales in one month vs the month before, largest absolute change first.
- * Always month on month for the selected reporting month, whatever the YTD / Month toggle says.
- * ``hasPrevious`` is false when the month before is outside the data (no comparison possible).
- */
-export function productMonthOnMonth(data, period, region) {
-  const previous = shiftMonths(period, -1);
-  const hasPrevious = data.calendar.some((c) => c.period === previous && c.has_actuals);
-  const rows = compareBy(data.product_month, { cur: [period], py: [previous] }, (r) => r.product_group, region)
-    .map((r) => ({ ...r, prevSales: r.pySales }))
-    .sort((a, b) => Math.abs(b.change) - Math.abs(a.change));
-  return { period, previous, hasPrevious, rows, top: hasPrevious ? (rows[0] ?? null) : null };
-}
-
-/**
  * View-level reconciliation (front-end DQ check, run on every filter change):
  * the KPI tiles and every breakdown panel must show the same totals.
  */
