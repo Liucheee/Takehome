@@ -13,8 +13,15 @@ from typing import Dict, List, Optional, Tuple
 
 import pandas as pd
 
-from .config import JOIN_TOTAL_TOLERANCE, SLOW_MOVER_MAX_TURNS, SLOW_MOVERS_PUBLISHED
+from .config import (
+    AMOUNT_TOLERANCE,
+    JOIN_TOTAL_TOLERANCE,
+    OPEN_ORDERS_PUBLISHED_PER_REGION,
+    SLOW_MOVERS_PUBLISHED,
+)
 from .dq import DQReport, exact_sum
+from .inventory import classify_inventory
+from .open_orders import FLAG_COLUMNS, LAYERS, classify_open_lines
 
 STAGE = "transform"
 UNMAPPED = "Unmapped"
@@ -381,24 +388,152 @@ def build_ar(t: Dict[str, pd.DataFrame], customers: pd.DataFrame, report: DQRepo
 
 
 def build_inventory(t: Dict[str, pd.DataFrame]) -> Dict[str, pd.DataFrame]:
-    inv = t["InventoryBalances"].copy()
-    inv["stock_value"] = inv["StockOH"] * inv["CostPrice"]
-    inv["turns_class"] = inv["ClassTurns"].fillna("Unclassified")
-    # numeric lower bound of the turns band, used for sorting / slow-mover flag
-    inv["turns_floor"] = pd.to_numeric(inv["turns_class"].str.extract(r"^(\d+)")[0], errors="coerce")
-    by_class = _agg(
+    """Stock value by turn band and the slow movers holding the most stock beyond 12 months of cover.
+
+    See etl/inventory.py for the band rules.
+    """
+    inv = classify_inventory(t["InventoryBalances"])
+    inv["slow_value"] = inv["stock_value"].where(inv["is_slow"], 0.0)
+    by_band = _agg(
         inv,
-        ["turns_class", "turns_floor"],
-        dict(items=("Line Desc 1", "size"), stock_units=("StockOH", "sum"), stock_value=("stock_value", "sum")),
+        ["band", "band_order"],
+        dict(
+            items=("Line Desc 1", "size"),
+            stock_units=("StockOH", "sum"),
+            stock_value=("stock_value", "sum"),
+            slow_value=("slow_value", "sum"),
+            value_beyond_12m=("value_beyond_12m", "sum"),
+        ),
     )
-    by_class = by_class.sort_values("turns_floor", na_position="last").reset_index(drop=True)
-    slow = inv[(inv["turns_floor"] < SLOW_MOVER_MAX_TURNS) & (inv["stock_value"] > 0)].nlargest(
-        SLOW_MOVERS_PUBLISHED, "stock_value"
+    by_band = by_band.sort_values("band_order").reset_index(drop=True)
+    # Ranked by the value a year's demand would not use up, so large, very slow lines come first
+    # and tiny dead lines do not crowd out material ones.
+    slow = inv[inv["is_slow"]].sort_values(["value_beyond_12m", "stock_value"], ascending=False)
+    slow = slow.head(SLOW_MOVERS_PUBLISHED).rename(
+        columns={"Line Desc 1": "item", "StockOH": "stock_units", "ThroughputQty": "throughput_qty"}
+    )[["item", "band", "turns", "months_cover", "stock_units", "throughput_qty", "stock_value", "value_beyond_12m"]]
+    return {"by_band": by_band, "slow_movers": slow.reset_index(drop=True)}
+
+
+def build_open_orders(t: Dict[str, pd.DataFrame], customers: pd.DataFrame, report: DQReport) -> Dict[str, pd.DataFrame]:
+    """Open order book split into credibility layers, plus the largest orders for review."""
+    o = classify_open_lines(t["FactTable"]).rename(
+        columns={"Region": "region", "CustKey": "customer_id", "Open Order Amount": "amount"}
     )
-    slow = slow.rename(columns={"Line Desc 1": "item", "StockOH": "stock_units", "ThroughputQty": "throughput_qty"})[
-        ["item", "turns_class", "stock_units", "throughput_qty", "stock_value"]
+    # Business view of every line, whatever its layer: is the order 6+ months old, and is the
+    # customer still buying?  The four statuses are exclusive, so they add back to the amount.
+    statuses = {
+        "old_lapsed_amount": o["is_stale"] & o["is_lapsed"],
+        "old_active_amount": o["is_stale"] & ~o["is_lapsed"],
+        "recent_lapsed_amount": ~o["is_stale"] & o["is_lapsed"],
+        "recent_active_amount": ~o["is_stale"] & ~o["is_lapsed"],
+    }
+    for column, mask in statuses.items():
+        o[column] = o["amount"].where(mask, 0.0)
+    layers = _agg(
+        o,
+        ["period", "region", "layer"],
+        dict(amount=("amount", "sum"), lines=("amount", "size"), **{c: (c, "sum") for c in statuses}),
+    )
+    gap = (layers["amount"] - layers[list(statuses)].sum(axis=1)).abs().max()
+    report.check(
+        STAGE,
+        "T07.open_order_statuses_add_up",
+        "open order age / customer-activity amounts add back to the open amount on every row",
+        gap <= AMOUNT_TOLERANCE,
+        max_gap=float(gap),
+    )
+    layers["layer_order"] = layers["layer"].map({name: i + 1 for i, name in enumerate(LAYERS)})
+    layers = layers.sort_values(["period", "region", "layer_order"]).drop(columns="layer_order")
+
+    o["flagged_amount"] = o["amount"].where(o["layer"] != "recent", 0.0)
+    flagged = {f: (f, "sum") for f in FLAG_COLUMNS}
+    orders = _agg(
+        o,
+        ["Order Number", "region", "customer_id"],
+        dict(
+            first_period=("period", "min"),
+            last_period=("period", "max"),
+            amount=("amount", "sum"),
+            flagged_amount=("flagged_amount", "sum"),
+            lines=("amount", "size"),
+            **flagged,
+        ),
+    )
+    orders = safe_join(
+        orders,
+        customers[["customer_id", "name"]],
+        left_on=["customer_id"],
+        right_on=["customer_id"],
+        name="open_orders_to_customer",
+        report=report,
+        measures=["amount"],
+        fill={"name": UNMAPPED},
+    )
+    # Flags per order: which rules caught at least one of its lines.
+    labels = dict(zip(FLAG_COLUMNS, LAYERS))
+    orders["flags"] = orders[FLAG_COLUMNS].apply(
+        lambda r: ", ".join(labels[f] for f in FLAG_COLUMNS if r[f] > 0), axis=1
+    )
+    top = (
+        orders.sort_values("amount", ascending=False)
+        .groupby("region", sort=True)
+        .head(OPEN_ORDERS_PUBLISHED_PER_REGION)
+        .rename(columns={"Order Number": "order_number", "name": "customer"})
+    )
+    top = top[
+        [
+            "order_number",
+            "region",
+            "customer_id",
+            "customer",
+            "first_period",
+            "last_period",
+            "amount",
+            "flagged_amount",
+            "lines",
+            "flags",
+        ]
     ]
-    return {"by_class": by_class, "slow_movers": slow.reset_index(drop=True)}
+    return {"layers": layers.reset_index(drop=True), "top": top.reset_index(drop=True)}
+
+
+def build_product_drill(t: Dict[str, pd.DataFrame], lines: pd.DataFrame, report: DQReport) -> Dict[str, pd.DataFrame]:
+    """Product group drill-down: sales by customer and by item, plus an item lookup.
+
+    Too detailed for the first page load, so Load marks the two monthly files as lazy:
+    the dashboard fetches and verifies them only after the main page is shown.
+    """
+    measures = dict(sales=("sales", "sum"), margin=("margin", "sum"), qty=("qty", "sum"))
+    by_customer = _agg(lines, ["period", "region", "product_group", "customer_id"], measures)
+    by_item = _agg(lines.rename(columns={"Item-Branch Key": "item_key"}), ["period", "region", "item_key"], measures)
+
+    # Item names come from the fact lines (Line Desc 1); each item key must have exactly one.
+    f = t["FactTable"]
+    names = f.loc[f["row_class"] == "invoiced", ["Item-Branch Key", "Line Desc 1"]].drop_duplicates()
+    report.check(
+        STAGE,
+        "T05.item_name_unique",
+        "every invoiced item key has exactly one description (Line Desc 1)",
+        not names["Item-Branch Key"].duplicated().any(),
+        items_with_several_names=int(names["Item-Branch Key"].duplicated().sum()),
+    )
+    groups = lines[["Item-Branch Key", "product_group"]].drop_duplicates()
+    report.check(
+        STAGE,
+        "T06.item_one_product_group",
+        "every item belongs to exactly one product group",
+        not groups["Item-Branch Key"].duplicated().any(),
+        items_in_several_groups=int(groups["Item-Branch Key"].duplicated().sum()),
+    )
+    items = (
+        groups.drop_duplicates("Item-Branch Key")
+        .merge(names.drop_duplicates("Item-Branch Key"), on="Item-Branch Key", how="left")
+        .rename(columns={"Item-Branch Key": "item_key", "Line Desc 1": "item"})
+        .sort_values("item_key")[["item_key", "item", "product_group"]]
+        .reset_index(drop=True)
+    )
+    return {"by_customer": by_customer, "by_item": by_item, "items": items}
 
 
 def transform(t: Dict[str, pd.DataFrame], report: DQReport) -> Dict[str, pd.DataFrame]:
@@ -406,6 +541,8 @@ def transform(t: Dict[str, pd.DataFrame], report: DQReport) -> Dict[str, pd.Data
     customers = build_customers(t, report)
     exp_group, exp_account = build_expenses(t, report)
     inv = build_inventory(t)
+    open_book = build_open_orders(t, customers, report)
+    drill = build_product_drill(t, lines, report)
 
     m = dict(sales=("sales", "sum"), margin=("margin", "sum"))
     out = {
@@ -418,8 +555,13 @@ def transform(t: Dict[str, pd.DataFrame], report: DQReport) -> Dict[str, pd.Data
         "expense_month": exp_group,
         "expense_account_month": exp_account,
         "ar_accounts": build_ar(t, customers, report),
-        "inventory_by_class": inv["by_class"],
+        "inventory_by_band": inv["by_band"],
         "inventory_slow_movers": inv["slow_movers"],
+        "open_orders_layers": open_book["layers"],
+        "open_orders_top": open_book["top"],
+        "product_customer_month": drill["by_customer"],
+        "product_item_month": drill["by_item"],
+        "items": drill["items"],
     }
     report.gate(STAGE)
     return out

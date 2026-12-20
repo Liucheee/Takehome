@@ -127,8 +127,9 @@ export async function loadVerifiedData(base = "/data") {
     details: { status: manifest.status },
   });
 
+  const eager = manifest.datasets.filter((entry) => !entry.lazy);
   const results = await Promise.all(
-    manifest.datasets.map((entry) =>
+    eager.map((entry) =>
       fetchVerified(base, entry, manifest.input_control_totals).catch((e) => ({
         payload: null,
         checks: [
@@ -167,7 +168,7 @@ export async function loadVerifiedData(base = "/data") {
   }
 
   const data = {};
-  manifest.datasets.forEach((entry, i) => {
+  eager.forEach((entry, i) => {
     checks.push(...results[i].checks);
     if (results[i].payload) data[entry.dataset] = toRecords(results[i].payload);
   });
@@ -175,4 +176,34 @@ export async function loadVerifiedData(base = "/data") {
   const failures = checks.filter((c) => c.status === "FAIL");
   if (failures.length) throw new IntegrityError(failures, checks);
   return { manifest, dqReport, data, checks };
+}
+
+/**
+ * Load the datasets the manifest marks as lazy (detailed drill-down files) after the
+ * page is shown. They go through exactly the same checks as the first load; any
+ * failure throws an IntegrityError so the caller can refuse to show the drill-down.
+ */
+export async function loadLazyDatasets(manifest, base = "/data") {
+  const lazy = manifest.datasets.filter((entry) => entry.lazy);
+  const results = await Promise.all(
+    lazy.map((entry) =>
+      fetchVerified(base, entry, manifest.input_control_totals).catch((e) => ({
+        payload: null,
+        checks: [
+          {
+            id: `F02.${entry.dataset}`,
+            description: `${entry.file} could be loaded`,
+            status: "FAIL",
+            details: { error: String(e) },
+          },
+        ],
+      })),
+    ),
+  );
+  const checks = results.flatMap((r) => r.checks);
+  const failures = checks.filter((c) => c.status === "FAIL");
+  if (failures.length) throw new IntegrityError(failures, checks);
+  const data = {};
+  lazy.forEach((entry, i) => (data[entry.dataset] = toRecords(results[i].payload)));
+  return { data, checks };
 }

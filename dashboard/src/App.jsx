@@ -1,9 +1,10 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { loadVerifiedData } from "./data/integrity.js";
+import { loadLazyDatasets, loadVerifiedData } from "./data/integrity.js";
 import {
   ALL,
   SLOW_MOVER_MAX_TURNS,
   STALE_ORDER_MONTHS,
+  OPEN_STATUSES,
   actualPeriods,
   comparisonWindow,
   compareBy,
@@ -18,18 +19,24 @@ import {
   monthlyTrend,
   openOrderBook,
   openOrderSummary,
+  openOrdersTop,
   primaryRegion,
+  productDrivers,
+  ratio,
   receivablesSummary,
   reconcileView,
+  salesRepBreakdown,
   regionTable,
   regionsOf,
   selectionLabel,
   toSelection,
   trendByRegion,
 } from "./data/metrics.js";
-import { STATUS, money, pct, percentDiff, full, status } from "./format.js";
-import { regionColors, useTheme } from "./theme.js";
+import { STATUS, money, pct, percentDiff, status } from "./format.js";
+import { openStatusColors, regionColors, riskColors, turnBandColor, useTheme } from "./theme.js";
 import { Card, Delta, InlineBar, StatTile, StatusChip } from "./components/ui.jsx";
+import { SalesRepPanel } from "./components/SalesReps.jsx";
+import { ProductDrillPanel } from "./components/ProductDrill.jsx";
 import {
   ChangeBars,
   Columns,
@@ -70,6 +77,17 @@ function Dashboard({ manifest, dqReport, data, checks }) {
     return fromUrl.length ? regions.filter((r) => fromUrl.includes(r)) : regions;
   });
   const [split, setSplit] = useState(params.get("split") === "1");
+  // Customer and item detail: loaded and verified after the page is shown (lazy datasets in the manifest).
+  const [detail, setDetail] = useState({ status: "loading" });
+  useEffect(() => {
+    loadLazyDatasets(manifest)
+      .then((r) => setDetail({ status: "ready", ...r }))
+      .catch((error) => setDetail({ status: "failed", error }));
+  }, [manifest]);
+  const withDetail = useMemo(() => (detail.status === "ready" ? { ...data, ...detail.data } : data), [data, detail]);
+  const [repChannel, setRepChannel] = useState(ALL);
+  const [repGroup, setRepGroup] = useState(ALL);
+  const [drillGroup, setDrillGroup] = useState(null);
   useEffect(() => {
     const p = new URLSearchParams(window.location.search);
     picked.length === regions.length ? p.delete("regions") : p.set("regions", picked.join(","));
@@ -99,11 +117,26 @@ function Dashboard({ manifest, dqReport, data, checks }) {
   const viewFailures = viewChecks.filter((c) => c.status === "FAIL");
 
   const k = useMemo(() => kpis(data, win, region), [data, win, region]);
-  const trend = useMemo(() => monthlyTrend(data, region, calendar), [data, region, calendar]);
+  // Monthly sales filters, also kept in the URL (?channel=...&group=...) so the view can be shared.
+  const [trendChannel, setTrendChannel] = useState(() => params.get("channel") || ALL);
+  const [trendGroup, setTrendGroup] = useState(() => params.get("group") || ALL);
+  useEffect(() => {
+    const p = new URLSearchParams(window.location.search);
+    trendChannel === ALL ? p.delete("channel") : p.set("channel", trendChannel);
+    trendGroup === ALL ? p.delete("group") : p.set("group", trendGroup);
+    const qs = p.toString();
+    window.history.replaceState(null, "", qs ? `?${qs}` : window.location.pathname);
+  }, [trendChannel, trendGroup]);
+  const trendFilter = useMemo(() => ({ channel: trendChannel, productGroup: trendGroup }), [trendChannel, trendGroup]);
+  const trendFiltered = trendChannel !== ALL || trendGroup !== ALL;
+  const trend = useMemo(
+    () => monthlyTrend(withDetail, region, calendar, trendFilter),
+    [withDetail, region, calendar, trendFilter],
+  );
   const regionsTbl = useMemo(() => regionTable(data, win), [data, win]);
   const trendSplit = useMemo(
-    () => (split ? trendByRegion(data, splitRegions, calendar) : null),
-    [split, data, splitRegions, calendar],
+    () => (split ? trendByRegion(withDetail, splitRegions, calendar, trendFilter) : null),
+    [split, withDetail, splitRegions, calendar, trendFilter],
   );
   // compareBySplit returns the same totals as compareBy plus per-region fields, so one call serves both views.
   const products = useMemo(
@@ -123,6 +156,29 @@ function Dashboard({ manifest, dqReport, data, checks }) {
   const opexGroups = useMemo(() => expenseByGroupSplit(data, win, splitRegions), [data, win, splitRegions]);
   const opexAccounts = useMemo(() => expenseAccounts(data, win), [data, win]);
   const openBook = useMemo(() => openOrderBook(data, region), [data, region]);
+  const openTop = useMemo(() => openOrdersTop(data, region), [data, region]);
+  const reps = useMemo(
+    () =>
+      salesRepBreakdown(withDetail, win, region, {
+        channel: repChannel,
+        productGroup: detail.status === "ready" ? repGroup : ALL,
+      }),
+    [withDetail, win, region, repChannel, repGroup, detail.status],
+  );
+  const repsAll = useMemo(() => salesRepBreakdown(data, win, region), [data, win, region]);
+  const groupsByChange = useMemo(() => [...products].sort((a, b) => a.change - b.change), [products]);
+  const worstGroup = groupsByChange[0]?.key ?? null;
+  const shownGroup = drillGroup && groupsByChange.some((g) => g.key === drillGroup) ? drillGroup : worstGroup;
+  const drivers = useMemo(
+    () => (detail.status === "ready" && shownGroup ? productDrivers(withDetail, win, region, shownGroup) : null),
+    [withDetail, win, region, shownGroup, detail.status],
+  );
+  const worstDrivers = useMemo(
+    () => (detail.status === "ready" && worstGroup ? productDrivers(withDetail, win, region, worstGroup) : null),
+    [withDetail, win, region, worstGroup, detail.status],
+  );
+  const channelNames = useMemo(() => [...new Set(data.customers.map((c) => c.segment))].sort(), [data]);
+  const productGroupNames = useMemo(() => [...new Set(data.product_month.map((r) => r.product_group))].sort(), [data]);
 
   // Fail closed: if the view's own totals disagree, show no numbers.
   if (viewFailures.length) {
@@ -137,12 +193,37 @@ function Dashboard({ manifest, dqReport, data, checks }) {
 
   // AR + inventory are undated snapshots: shown company-wide, independent of filters.
   const ar = receivablesSummary(data.ar_accounts);
-  const inv = inventorySummary(data.inventory_by_class);
-  const open = openOrderSummary(openBook, latest);
+  const inv = inventorySummary(data.inventory_by_band);
+  const open = openOrderSummary(data, region);
+  // Largest operating expense overspend in the selected month (account detail is company-wide).
+  const monthOverspends = expenseAccounts(data, { cur: [period], py: [] });
+  const worstOverspend = monthOverspends[0]?.variance > 0 ? monthOverspends[0] : null;
+  const nextOverspend = monthOverspends[1]?.variance > 0 ? monthOverspends[1] : null;
+  const monthName = (p) => {
+    const c = calendar.find((x) => x.period === p);
+    return c ? `${c.month_label} ${c.fiscal_year}` : p;
+  };
+  const statusKeys = OPEN_STATUSES.map((st) => st.key);
+  const statusColors = openStatusColors(t, statusKeys);
+  const risk = riskColors(t);
+  const statusLabels = Object.fromEntries(OPEN_STATUSES.map((st) => [st.key, st.label]));
   const cust = customerSummary(customers, k.sales, k.pySales);
-  const attention = buildAttention({ k, win, regionsTbl, products, opexAccounts, open, ar, inv, region, cust });
+  const attention = buildAttention({
+    k,
+    win,
+    regionsTbl,
+    products,
+    opexAccounts,
+    open,
+    ar,
+    inv,
+    region,
+    cust,
+    latest,
+    reps: repsAll,
+    worstDrivers,
+  });
 
-  const maxCust = Math.max(...cust.top10.map((c) => c.sales), 1);
   const pyRegion = primaryRegion(data.customer_month, win.py, region); // where lost customers used to buy
   const maxOpex = Math.max(...opexGroups.map((g) => g.actual), 1);
   const channelRows = [...channels].sort((a, b) => b.sales - a.sales);
@@ -155,7 +236,6 @@ function Dashboard({ manifest, dqReport, data, checks }) {
           <h1>Business performance</h1>
           <p className="sub">
             {win.label} vs budget and vs {win.hasPy ? win.pyLabel : "prior year (not available)"} · {label}
-            {" · "}amounts in common sample currency
           </p>
         </div>
         <div className="controls" role="group" aria-label="Filters">
@@ -254,12 +334,32 @@ function Dashboard({ manifest, dqReport, data, checks }) {
           <span className="muted">{pct(k.contributionPct, 1, false)} of sales</span>
           <Delta value={k.contributionChange} text={money(k.contributionChange)} suffix="vs prior year" />
         </StatTile>
-        <StatTile label="Open order book" value={money(open.total)}>
-          <span className="muted">{label}, all order months</span>
-          <Delta
-            value={-open.stale}
-            text={`${pct(open.staleShare, 0, false)} dated ${STALE_ORDER_MONTHS}+ months before ${latest}`}
-          />
+        <StatTile
+          label={`Largest operating expense overspend, ${monthName(period)}`}
+          value={worstOverspend ? worstOverspend.account : "None"}
+          textValue
+        >
+          {worstOverspend ? (
+            <>
+              <Delta
+                value={worstOverspend.variance}
+                higherIsBetter={false}
+                text={`${money(worstOverspend.variance)}${worstOverspend.variancePct === null ? "" : ` (${pct(worstOverspend.variancePct)})`}`}
+                suffix="over budget"
+              />
+              <span className="muted">
+                {money(worstOverspend.actual)} actual vs {money(worstOverspend.budget)} budget · {worstOverspend.group}
+              </span>
+              {nextOverspend && (
+                <span className="muted">
+                  Next: {nextOverspend.account} ({money(nextOverspend.variance)})
+                </span>
+              )}
+              <span className="muted">{region === ALL ? "All regions" : "Company-wide (no region detail)"}</span>
+            </>
+          ) : (
+            <span className="muted">No account is over budget in {monthName(period)}</span>
+          )}
         </StatTile>
       </section>
 
@@ -279,24 +379,75 @@ function Dashboard({ manifest, dqReport, data, checks }) {
 
       <div className="grid">
         <div className="span-2">
-          {split ? (
-            <TrendSmallMultiples
-              t={t}
-              series={trendSplit}
-              win={win}
-              colors={colors}
-              title="Monthly sales vs budget by region"
-              subtitle={`${label} · Budget runs to Dec 2012, actuals end ${latest} · Shaded area is the selected period`}
-            />
-          ) : (
-            <TrendChart
-              t={t}
-              rows={trend}
-              win={win}
-              title="Monthly sales vs budget"
-              subtitle={`${label} · Budget runs to Dec 2012, actuals end ${latest} · Shaded area is the selected period`}
-            />
-          )}
+          {(() => {
+            const filterNames = [trendChannel, trendGroup].filter((x) => x !== ALL);
+            const controls = (
+              <div className="rep-filters" role="group" aria-label="Monthly sales filters">
+                <label>
+                  Channel{" "}
+                  <select value={trendChannel} onChange={(e) => setTrendChannel(e.target.value)}>
+                    <option value={ALL}>All channels</option>
+                    {channelNames.map((c) => (
+                      <option key={c} value={c}>
+                        {c}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label>
+                  Product group{" "}
+                  <select value={trendGroup} onChange={(e) => setTrendGroup(e.target.value)}>
+                    <option value={ALL}>All product groups</option>
+                    {productGroupNames.map((g) => (
+                      <option key={g} value={g}>
+                        {g}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+            );
+            const compare = trendFiltered ? "py" : "budget";
+            const what = trendFiltered
+              ? `Monthly sales vs prior year · ${filterNames.join(" · ")}`
+              : "Monthly sales vs budget";
+            const note = trendFiltered
+              ? "Budget is set by region and month only, so a channel or product group is compared with the same month a year earlier"
+              : `Budget runs to Dec 2012, actuals end ${latest}`;
+            const subtitle = `${label} · ${note} · Shaded area is the selected period`;
+            if ((split && !trendSplit) || (!split && !trend))
+              return (
+                <Card title={what} subtitle={subtitle} aside={controls}>
+                  <p className="muted">
+                    {detail.status === "failed"
+                      ? "Channel and product group together need the customer detail, which failed its data checks."
+                      : "Loading and verifying the customer detail needed for channel and product group together…"}
+                  </p>
+                </Card>
+              );
+            return split ? (
+              <TrendSmallMultiples
+                t={t}
+                series={trendSplit}
+                win={win}
+                colors={colors}
+                title={`${what} by region`}
+                subtitle={subtitle}
+                compare={compare}
+                controls={controls}
+              />
+            ) : (
+              <TrendChart
+                t={t}
+                rows={trend}
+                win={win}
+                title={what}
+                subtitle={subtitle}
+                compare={compare}
+                controls={controls}
+              />
+            );
+          })()}
         </div>
 
         <Card
@@ -426,6 +577,16 @@ function Dashboard({ manifest, dqReport, data, checks }) {
           {split && <RegionLegend regions={splitRegions} colors={colors} />}
         </Card>
 
+        <ProductDrillPanel
+          groups={groupsByChange}
+          selected={shownGroup}
+          onSelect={setDrillGroup}
+          drivers={drivers}
+          status={detail.status}
+          win={win}
+          label={label}
+        />
+
         <Card
           title="Top 10 customers by sales"
           subtitle={`${win.label} · ${label} · ${pct(cust.top10Share, 0, false)} of sales`}
@@ -434,7 +595,7 @@ function Dashboard({ manifest, dqReport, data, checks }) {
             <thead>
               <tr>
                 <th>Customer</th>
-                <th>Sales</th>
+                <th>Sales (share of total)</th>
                 <th className="num">Sales vs prior year</th>
                 <th className="num">Gross margin %</th>
               </tr>
@@ -450,16 +611,19 @@ function Dashboard({ manifest, dqReport, data, checks }) {
                   </td>
                   <td>
                     <div className="bar-cell">
+                      {/* Bar runs 0–100% of total sales in the selection, so its length is the customer's share. */}
                       <InlineBar
                         value={c.sales}
-                        max={maxCust}
+                        max={k.sales}
                         color={split ? (colors[custRegion.get(c.key)]?.color ?? t.series1) : t.series1}
                       />
-                      <span>{money(c.sales)}</span>
+                      <span>
+                        {money(c.sales)} <span className="muted">({pct(ratio(c.sales, k.sales), 1, false)})</span>
+                      </span>
                     </div>
                   </td>
                   <td className="num">
-                    <Delta value={c.changePct} text={pct(c.changePct)} />
+                    <Delta value={c.change} text={`${c.change > 0 ? "+" : ""}${money(c.change)}`} />
                   </td>
                   <td className="num">{pct(c.gmPct, 1, false)}</td>
                 </tr>
@@ -497,6 +661,19 @@ function Dashboard({ manifest, dqReport, data, checks }) {
             </tbody>
           </table>
         </Card>
+
+        <SalesRepPanel
+          reps={reps}
+          win={win}
+          label={label}
+          channels={channelNames}
+          groups={groupsByChange.map((g) => g.key).sort()}
+          channel={repChannel}
+          setChannel={setRepChannel}
+          group={repGroup}
+          setGroup={setRepGroup}
+          detailStatus={detail.status}
+        />
 
         <Card
           title="Operating expenses vs budget by account group"
@@ -587,10 +764,10 @@ function Dashboard({ manifest, dqReport, data, checks }) {
           <SegmentedBar
             total={ar.open}
             parts={[
-              { name: "Current", value: ar.current, color: t.ordinal[1], textColor: "#0b0b0b" },
-              { name: "1–30 days", value: ar.d1_30, color: t.ordinal[2], textColor: "#ffffff" },
-              { name: "31–60 days", value: ar.d31_60, color: t.ordinal[3], textColor: "#ffffff" },
-              { name: "60+ days", value: ar.d60_plus, color: t.ordinal[5], textColor: "#ffffff" },
+              { name: "Current", value: ar.current, color: risk.good.color, textColor: risk.good.text },
+              { name: "1–30 days", value: ar.d1_30, color: risk.fair.color, textColor: risk.fair.text },
+              { name: "31–60 days", value: ar.d31_60, color: risk.poor.color, textColor: risk.poor.text },
+              { name: "60+ days", value: ar.d60_plus, color: risk.bad.color, textColor: risk.bad.text },
             ]}
           />
           <h3>Largest balances overdue 31+ days</h3>
@@ -598,50 +775,91 @@ function Dashboard({ manifest, dqReport, data, checks }) {
             <thead>
               <tr>
                 <th>Customer</th>
-                <th className="num">Open balance</th>
+                <th className="num">0–30 days</th>
                 <th className="num">31–60 days</th>
                 <th className="num">60+ days</th>
+                <th className="num">Open balance</th>
               </tr>
             </thead>
             <tbody>
               {ar.mostOverdue.map((r) => (
                 <tr key={r.ar_account}>
                   <td>{r.name}</td>
-                  <td className="num">{money(r.open)}</td>
+                  <td className="num">{money(r.current + r.d1_30)}</td>
                   <td className="num">{money(r.d31_60)}</td>
                   <td className="num">{money(r.d60_plus)}</td>
+                  <td className="num">{money(r.open)}</td>
                 </tr>
               ))}
             </tbody>
+            <tfoot>
+              <tr>
+                <th>All customers</th>
+                <th className="num">{money(ar.current + ar.d1_30)}</th>
+                <th className="num">{money(ar.d31_60)}</th>
+                <th className="num">{money(ar.d60_plus)}</th>
+                <th className="num">{money(ar.open)}</th>
+              </tr>
+            </tfoot>
           </table>
+          {ar.creditAccounts > 0 && (
+            <p className="muted small">
+              <b>Negative amounts are credits</b>, such as overpayments, unapplied cash or credit notes not yet matched
+              to an invoice, aged by date like any other item. They come straight from the source AR tables and are
+              netted against amounts owed: {ar.creditAccounts} of {ar.accounts} accounts have a credit in at least one
+              bucket, and credits reduce the overdue 31+ days figure by {money(-ar.credits31)}.
+            </p>
+          )}
         </Card>
 
         <Card
           title="Inventory value by stock-turn band"
-          subtitle={`Undated snapshot at cost · All regions · Not affected by filters · ${money(inv.total)} total, ${pct(inv.slowShare, 0, false)} turns under ${SLOW_MOVER_MAX_TURNS} times a year`}
+          subtitle={`Undated snapshot at cost · All regions · Not affected by filters · ${money(inv.total)} total · Turns = throughput ÷ stock`}
         >
           <Columns
             t={t}
-            rows={inv.bands}
+            rows={inv.bands.filter((b) => b.stock_value !== 0)}
             x="band"
             y="stock_value"
-            color={t.series1}
+            color={inv.bands.filter((b) => b.stock_value !== 0).map((b) => turnBandColor(t, b.band))}
             height={220}
             labelFormat={(v) => money(v)}
             tooltipRows={(p) => [
-              [`${p.band} turns a year`, ""],
+              [`${p.band} turns`, ""],
               ["Stock value", money(p.stock_value)],
               ["Share", pct(p.share, 0, false)],
               ["Items", p.items],
             ]}
           />
-          <h3>Slow movers (under {SLOW_MOVER_MAX_TURNS} turns a year) by stock value</h3>
+          <div className="seg-legend">
+            {[
+              ["Under 1", risk.worst],
+              ["1–3", risk.bad],
+              ["3–6", risk.poor],
+              ["6–12", risk.fair],
+              ["12+", risk.good],
+            ].map(([name, c]) => (
+              <span key={name}>
+                <span className="sw" style={{ background: c.color }} />
+                {name}
+              </span>
+            ))}
+          </div>
+          <p className="muted small">
+            <b>
+              {money(inv.slow)} ({pct(inv.slowShare, 0, false)}) is slow-moving
+            </b>{" "}
+            (under {SLOW_MOVER_MAX_TURNS} turns). The source does not say what period throughput covers; months of cover
+            below assume a year.
+          </p>
+          <h3>Slow movers: stock beyond 12 months of cover</h3>
           <table className="tbl tbl-tight">
             <thead>
               <tr>
                 <th>Item</th>
                 <th className="num">Stock value</th>
-                <th className="num">Units</th>
+                <th className="num">Months of cover</th>
+                <th className="num">Beyond 12 months</th>
               </tr>
             </thead>
             <tbody>
@@ -649,7 +867,8 @@ function Dashboard({ manifest, dqReport, data, checks }) {
                 <tr key={r.item}>
                   <td>{r.item}</td>
                   <td className="num">{money(r.stock_value)}</td>
-                  <td className="num">{full(r.stock_units)}</td>
+                  <td className="num">{r.months_cover === null ? "No sales" : Math.round(r.months_cover)}</td>
+                  <td className="num">{money(r.value_beyond_12m)}</td>
                 </tr>
               ))}
             </tbody>
@@ -658,7 +877,7 @@ function Dashboard({ manifest, dqReport, data, checks }) {
 
         <Card
           title="Open order book by order month (YYYYMM)"
-          subtitle={`${label} · ${money(open.total)} open, of which ${money(open.stale)} is dated ${STALE_ORDER_MONTHS}+ months before the latest actuals month (${latest})`}
+          subtitle={`${label} · ${money(open.total)} reported, ${money(open.recentActive)} (${pct(ratio(open.recentActive, open.total), 0, false)}) recent and from active customers. Age is measured from the latest actuals month (${latest}); a customer is active if it has sales so far in ${latest.slice(0, 4)}.`}
           className="span-2"
         >
           {split ? (
@@ -672,27 +891,77 @@ function Dashboard({ manifest, dqReport, data, checks }) {
               tooltipTitle="Open orders,"
             />
           ) : (
-            <Columns
+            <StackedColumns
               t={t}
               rows={openBook}
               x="period"
-              y="amount"
-              color={t.series1}
-              height={200}
-              labelFormat={(v) => (v > open.total * 0.05 ? money(v) : "")}
-              tooltipRows={(p) => [
-                [p.period, ""],
-                ["Open orders", full(p.amount)],
-              ]}
+              split={statusKeys}
+              colors={statusColors}
+              labels={statusLabels}
+              height={220}
+              tooltipTitle="Open orders,"
             />
           )}
+          <table className="tbl tbl-tight">
+            <thead>
+              <tr>
+                <th>Status</th>
+                <th>Meaning</th>
+                <th className="num">Amount</th>
+                <th className="num">Share</th>
+              </tr>
+            </thead>
+            <tbody>
+              {open.statuses.map((st) => (
+                <tr key={st.key}>
+                  <td>
+                    <span className="sw" style={{ background: statusColors[st.key].color }} /> {st.label}
+                  </td>
+                  <td className="muted">{st.note}</td>
+                  <td className="num">{money(st.amount)}</td>
+                  <td className="num">{pct(st.share, 0, false)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <h3>Largest open orders</h3>
+          <div className="table-scroll">
+            <table className="tbl tbl-tight">
+              <thead>
+                <tr>
+                  <th>Order number</th>
+                  <th>Customer</th>
+                  <th>Region</th>
+                  <th>Order months (YYYYMM)</th>
+                  <th className="num">Lines</th>
+                  <th className="num">Amount</th>
+                  <th>Status</th>
+                </tr>
+              </thead>
+              <tbody>
+                {openTop.map((r) => (
+                  <tr key={`${r.order_number}|${r.region}|${r.customer_id}`}>
+                    <td>{r.order_number}</td>
+                    <td>{r.customer}</td>
+                    <td>{r.region}</td>
+                    <td>
+                      {r.first_period === r.last_period ? r.first_period : `${r.first_period} to ${r.last_period}`}
+                    </td>
+                    <td className="num">{r.lines.toLocaleString("en-GB")}</td>
+                    <td className="num">{money(r.amount)}</td>
+                    <td>{r.status}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </Card>
 
         <div id="dq" className="span-2">
           <DataQualityPanel
             manifest={manifest}
             dqReport={dqReport}
-            browserChecks={checks}
+            browserChecks={detail.status === "ready" ? [...checks, ...detail.checks] : checks}
             viewChecks={viewChecks}
             win={win}
           />
@@ -717,13 +986,44 @@ function Dashboard({ manifest, dqReport, data, checks }) {
 
 /** Thresholds for the attention list (shares of the relevant total). */
 const LOST_CUSTOMER_SALES_SHARE = 0.05; // lost customers' prior-year sales above this share of prior-year sales
-const STALE_ORDER_SHARE = 0.25; // stale part of the open order book
+const NOT_RECENT_ACTIVE_ORDER_SHARE = 0.25; // open order book that is old or for customers no longer buying
+const MATERIAL_OPEN_BOOK = 50_000; // smaller open order books are a watch item, not critical
 const AR_OVERDUE_SHARE = 0.05; // receivables overdue 31+ days
-const SLOW_INVENTORY_SHARE = 0.3; // inventory value turning under SLOW_MOVER_MAX_TURNS a year
+const SLOW_INVENTORY_SHARE = 0.3; // inventory value turning under SLOW_MOVER_MAX_TURNS times
+
+/** " Largest contributions: customer X (…) and item Y (…)." once the detail has loaded and reconciled. */
+function driverText(d, group) {
+  if (!d || d.group !== group || !d.reconciles) return "";
+  const c = d.customers.top[0];
+  const i = d.items.top[0];
+  if (!c || !i) return "";
+  return ` Largest contributions: customer ${c.name} (${money(c.change)}) and item ${i.name} (${money(i.change)}).`;
+}
 
 /** Plain-language call-outs, ordered by severity. Every number comes from metrics.js. */
-function buildAttention({ k, win, regionsTbl, products, opexAccounts, open, ar, inv, region, cust }) {
+function buildAttention({
+  k,
+  win,
+  regionsTbl,
+  products,
+  opexAccounts,
+  open,
+  ar,
+  inv,
+  region,
+  cust,
+  latest,
+  reps,
+  worstDrivers,
+}) {
   const out = [];
+  const worstRep = reps[0];
+  if (worstRep && worstRep.change < 0 && worstRep.stoppedCount > 0) {
+    out.push({
+      s: STATUS.watch,
+      text: `Sales rep ${worstRep.rep} has the largest decline: ${money(worstRep.change)} vs prior year, with ${worstRep.stoppedCount} of ${worstRep.activePy} customers no longer buying.`,
+    });
+  }
   if (cust.lostCount > 0 && cust.lostPyShare > LOST_CUSTOMER_SALES_SHARE) {
     out.push({
       s: STATUS.critical,
@@ -761,17 +1061,17 @@ function buildAttention({ k, win, regionsTbl, products, opexAccounts, open, ar, 
   if (pdrop && pdrop.change < 0) {
     out.push({
       s: STATUS.watch,
-      text: `${pdrop.key} has the largest product decline: ${money(pdrop.change)} (${pct(pdrop.changePct)}) vs prior year.`,
+      text: `${pdrop.key} has the largest product decline: ${money(pdrop.change)} (${pct(pdrop.changePct)}) vs prior year.${driverText(worstDrivers, pdrop.key)}`,
     });
   }
   out.push({
     s: status(k.opexVsBudget, { higherIsBetter: false }),
     text: `Operating expenses are ${pct(k.opexVsBudget)} vs budget${opexAccounts[0]?.variance > 0 && region === ALL ? `. The largest overspend is ${opexAccounts[0].account} at ${money(opexAccounts[0].variance)}` : ""}.`,
   });
-  if (open.total > 0 && open.staleShare > STALE_ORDER_SHARE) {
+  if (open.total > 0 && 1 - open.recentActive / open.total > NOT_RECENT_ACTIVE_ORDER_SHARE) {
     out.push({
-      s: STATUS.critical,
-      text: `${money(open.stale)} of the ${money(open.total)} open order book (${pct(open.staleShare, 0, false)}) is ${STALE_ORDER_MONTHS}+ months old. Check whether these orders are still deliverable or should be cancelled.`,
+      s: open.total >= MATERIAL_OPEN_BOOK ? STATUS.critical : STATUS.watch,
+      text: `Open order book: ${money(open.total)} reported, but ${money(open.old)} (${pct(ratio(open.old, open.total), 0, false)}) is ${STALE_ORDER_MONTHS}+ months old and ${money(open.lapsedCustomers)} is for customers with no sales so far in ${latest.slice(0, 4)}. Only ${money(open.recentActive)} (${pct(ratio(open.recentActive, open.total), 0, false)}) is recent and from active customers. Review before using it as a sales pipeline.`,
     });
   }
   out.push({
@@ -780,7 +1080,7 @@ function buildAttention({ k, win, regionsTbl, products, opexAccounts, open, ar, 
   });
   out.push({
     s: inv.slowShare > SLOW_INVENTORY_SHARE ? STATUS.watch : STATUS.good,
-    text: `Inventory: ${money(inv.slow)} (${pct(inv.slowShare, 0, false)} of ${money(inv.total)}) turns under ${SLOW_MOVER_MAX_TURNS} times a year. Undated snapshot.`,
+    text: `Inventory: ${money(inv.slow)} (${pct(inv.slowShare, 0, false)} of ${money(inv.total)}) turns under ${SLOW_MOVER_MAX_TURNS} times, with ${money(inv.beyond12m)} held beyond 12 months of cover. Undated snapshot.`,
   });
   const order = { critical: 0, warning: 1, good: 2, none: 3 };
   return out.sort((a, b) => order[a.s.level] - order[b.s.level]);

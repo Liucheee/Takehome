@@ -72,3 +72,42 @@ export function useTheme() {
   }, []);
   return dark ? THEMES.dark : THEMES.light;
 }
+
+/**
+ * Traffic-light ramp for "healthy -> at risk" breakdowns (receivables ageing, stock-turn
+ * bands, open order layers). Built on the status colours so it matches the attention list.
+ * `text` is the label colour for text drawn on the fill.
+ */
+export function riskColors(t) {
+  const dark = t === THEMES.dark;
+  return {
+    worst: { color: dark ? "#b83233" : "#a3292a", text: "#ffffff" },
+    bad: { color: t.critical, text: "#ffffff" },
+    poor: { color: t.serious, text: "#0b0b0b" },
+    fair: { color: t.warning, text: "#0b0b0b" },
+    good: { color: t.good, text: "#0b0b0b" },
+    neutral: { color: t.axis, text: "#0b0b0b" },
+  };
+}
+
+/** Open order statuses, worst first: old + customer not buying (dark red) to recent + active (green). */
+export function openStatusColors(t, statusKeys) {
+  const r = riskColors(t);
+  const steps = [r.worst, r.poor, r.fair, r.good];
+  return Object.fromEntries(statusKeys.map((k, i) => [k, { color: steps[i].color }]));
+}
+
+/**
+ * Stock-turn bands (labels from etl/inventory.py): under 1 dark red, 1–3 red, 3–6 orange,
+ * 6–12 amber, 12+ green. "No stock" is grey.
+ */
+export function turnBandColor(t, band) {
+  const r = riskColors(t);
+  if (band === "No stock") return r.neutral.color;
+  if (band.startsWith("Under")) return r.worst.color;
+  if (band.startsWith("1") && !band.startsWith("12")) return r.bad.color; // "1–2"
+  if (band.startsWith("2–")) return r.bad.color; // "2–3"
+  if (band.startsWith("3")) return r.poor.color;
+  if (band.startsWith("6")) return r.fair.color;
+  return r.good.color;
+}

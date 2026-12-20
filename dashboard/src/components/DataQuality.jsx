@@ -9,6 +9,7 @@ const LABELS = {
   sales_quantity: "Sales quantity",
   sales_lines: "Invoiced lines",
   open_order_amount: "Open orders",
+  open_order_lines: "Open order lines",
   budget_amount: "Sales budget",
   expense_actual: "Operating expenses actual",
   expense_budget: "Operating expenses budget",

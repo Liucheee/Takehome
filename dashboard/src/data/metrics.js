@@ -8,10 +8,34 @@ import { preciseSum } from "./integrity.js";
 
 export const ALL = "All regions";
 
-/** Inventory turning fewer times a year than this is a slow mover. Must match SLOW_MOVER_MAX_TURNS in etl/config.py. */
+/** Inventory turning fewer times than this (throughput / stock) is a slow mover. Must match SLOW_MOVER_MAX_TURNS in etl/config.py. */
 export const SLOW_MOVER_MAX_TURNS = 3;
-/** Open orders dated this many months or more before the latest actuals month count as stale. */
+/** Open orders dated this many months or more before the latest actuals month count as stale. Must match OPEN_ORDER_STALE_MONTHS in etl/config.py. */
 export const STALE_ORDER_MONTHS = 6;
+
+/**
+ * Business view of the open order book (etl/transform.py publishes one amount per status):
+ * is the order 6+ months older than the latest actuals month, and does the customer have any
+ * sales so far in the latest actuals year? Each line has exactly one status.
+ */
+export const OPEN_STATUSES = [
+  {
+    key: "old_lapsed",
+    label: `${STALE_ORDER_MONTHS}+ months old, customer not buying`,
+    note: `ordered ${STALE_ORDER_MONTHS}+ months ago; the customer has no sales so far this year`,
+  },
+  {
+    key: "old_active",
+    label: `${STALE_ORDER_MONTHS}+ months old, customer still buying`,
+    note: `ordered ${STALE_ORDER_MONTHS}+ months ago; the customer is still buying`,
+  },
+  {
+    key: "recent_lapsed",
+    label: "Recent, customer not buying",
+    note: "ordered recently; the customer has no sales so far this year",
+  },
+  { key: "recent_active", label: "Recent, active customer", note: "ordered recently by a customer still buying" },
+];
 
 /** Months that have actuals (HistoryFlag = 1 AND sales recorded), oldest first. */
 export function actualPeriods(calendar, regionMonth) {
@@ -137,34 +161,80 @@ export function kpis(data, win, region) {
   };
 }
 
-export function monthlyTrend(data, region, calendar) {
+/**
+ * Sales rows for a channel and/or product group filter (one row per period x region x ...).
+ * Channel alone uses channel_month and product group alone uses product_month; both together
+ * need the customer-level product file (lazy), so this returns null until it has loaded.
+ */
+export function filteredSalesRows(data, { channel = ALL, productGroup = ALL } = {}) {
+  if (channel === ALL && productGroup === ALL) return data.region_month;
+  if (productGroup === ALL) return data.channel_month.filter((r) => r.segment === channel);
+  if (channel === ALL) return data.product_month.filter((r) => r.product_group === productGroup);
+  if (!data.product_customer_month) return null;
+  const segment = new Map(data.customers.map((c) => [c.customer_id, c.segment]));
+  return data.product_customer_month.filter(
+    (r) => r.product_group === productGroup && segment.get(r.customer_id) === channel,
+  );
+}
+
+/**
+ * Monthly actual sales with budget and the same month a year earlier.
+ * Budget exists only by region and month, so with a channel or product group filter
+ * ``budget`` is null and the series is compared with its prior year instead.
+ * Returns null when the filter needs detail that has not loaded yet.
+ */
+export function monthlyTrend(data, region, calendar, filter = {}) {
+  const filtered = (filter.channel ?? ALL) !== ALL || (filter.productGroup ?? ALL) !== ALL;
+  const salesRows = filteredSalesRows(data, filter);
+  if (!salesRows) return null;
+  const keep = inRegion(region);
   const byPeriod = new Map();
   for (const r of data.region_month) {
-    if (!inRegion(region)(r)) continue;
+    if (!keep(r)) continue;
     const o = byPeriod.get(r.period) || { period: r.period, sales: [], budget: [], lines: 0 };
-    o.sales.push(r.sales);
+    if (!filtered) o.sales.push(r.sales);
     o.budget.push(r.budget);
     o.lines += r.lines;
     byPeriod.set(r.period, o);
   }
+  if (filtered) {
+    for (const r of salesRows) if (keep(r) && byPeriod.has(r.period)) byPeriod.get(r.period).sales.push(r.sales);
+  }
   const cal = new Map(calendar.map((c) => [c.period, c]));
+  const actualOf = new Map(
+    [...byPeriod.values()].map((o) => [o.period, o.lines > 0 ? preciseSum(o.sales) : null]), // no actuals -> gap, not zero
+  );
   return [...byPeriod.values()]
     .sort((a, b) => a.period.localeCompare(b.period))
-    .map((o) => ({
-      period: o.period,
-      label: `${cal.get(o.period).month_label} ${String(cal.get(o.period).fiscal_year).slice(2)}`,
-      actual: o.lines > 0 ? preciseSum(o.sales) : null, // no actuals -> gap, not zero
-      budget: preciseSum(o.budget),
-    }))
-    .map((r) => ({ ...r, vsBudget: r.actual === null ? null : growth(r.actual, r.budget) }));
+    .map((o) => {
+      const actual = actualOf.get(o.period);
+      const budget = filtered ? null : preciseSum(o.budget);
+      const py = actualOf.get(shiftMonths(o.period, -12)) ?? null;
+      return {
+        period: o.period,
+        label: `${cal.get(o.period).month_label} ${String(cal.get(o.period).fiscal_year).slice(2)}`,
+        actual,
+        budget,
+        py,
+        vsBudget: actual === null || budget === null ? null : growth(actual, budget),
+        vsPy: actual === null || py === null ? null : growth(actual, py),
+      };
+    });
 }
 
-/** Actual and budget summed over the given months of a monthlyTrend series. */
+/** Actual, budget and prior year summed over the given months of a monthlyTrend series. */
 export function trendWindowTotal(rows, months) {
   const inWindow = rows.filter((r) => months.includes(r.period));
   const actual = preciseSum(inWindow.map((r) => r.actual));
-  const budget = preciseSum(inWindow.map((r) => r.budget));
-  return { actual, budget, vsBudget: growth(actual, budget) };
+  const budget = inWindow.some((r) => r.budget === null) ? null : preciseSum(inWindow.map((r) => r.budget));
+  const py = inWindow.some((r) => r.py === null) ? null : preciseSum(inWindow.map((r) => r.py));
+  return {
+    actual,
+    budget,
+    py,
+    vsBudget: budget === null ? null : growth(actual, budget),
+    vsPy: py === null ? null : growth(actual, py),
+  };
 }
 
 function groupTotals(rows, months, keyFn, fields, region) {
@@ -253,24 +323,44 @@ export function expenseAccounts(data, win) {
     .sort((a, b) => b.variance - a.variance);
 }
 
-/** Open order amount by order month; each row also carries one field per region (for the split view). */
+/**
+ * Open order amount by order month. Each row carries one field per status (default view)
+ * and one per region (split view); both add back to ``amount``.
+ */
 export function openOrderBook(data, region) {
-  const rows = data.region_month.filter((r) => inRegion(region)(r) && r.open_lines > 0);
   const byPeriod = new Map();
-  rows.forEach((r) => {
+  data.open_orders_layers.filter(inRegion(region)).forEach((r) => {
     const o = byPeriod.get(r.period) || { period: r.period, amount: 0 };
-    o.amount += r.open_orders;
-    o[r.region] = (o[r.region] || 0) + r.open_orders;
+    o.amount += r.amount;
+    for (const st of OPEN_STATUSES) o[st.key] = (o[st.key] || 0) + r[`${st.key}_amount`];
+    o[r.region] = (o[r.region] || 0) + r.amount;
     byPeriod.set(r.period, o);
   });
   return [...byPeriod.values()].sort((a, b) => a.period.localeCompare(b.period));
 }
 
+/** Largest open orders in the selection, for review (the pipeline publishes the top few per region). */
+export function openOrdersTop(data, region, n = 10) {
+  return data.open_orders_top
+    .filter(inRegion(region))
+    .sort((a, b) => b.amount - a.amount)
+    .slice(0, n)
+    .map((r) => {
+      const flags = (r.flags || "").split(", ");
+      const parts = [
+        flags.includes("stale") ? `${STALE_ORDER_MONTHS}+ months old` : "Recent",
+        flags.includes("lapsed") ? "customer not buying" : "active customer",
+      ];
+      return { ...r, status: parts.join(", ") };
+    });
+}
+
 /* ------------------------------------------------------------------ region split */
 
 /** One monthly sales-vs-budget series per region (small multiples). */
-export function trendByRegion(data, regions, calendar) {
-  return regions.map((region) => ({ region, rows: monthlyTrend(data, region, calendar) }));
+export function trendByRegion(data, regions, calendar, filter = {}) {
+  const series = regions.map((region) => ({ region, rows: monthlyTrend(data, region, calendar, filter) }));
+  return series.some((x) => x.rows === null) ? null : series;
 }
 
 /**
@@ -358,54 +448,180 @@ export function receivablesSummary(arAccounts) {
     d60_plus: sum("d60_plus"),
     overdue31: overdue31Total,
     overdue31Share: ratio(overdue31Total, open),
+    /** Accounts with a credit (negative amount) in any ageing bucket, and the credits netted out of overdue 31+. */
+    creditAccounts: arAccounts.filter((r) => Math.min(r.current, r.d1_30, r.d31_60, r.d60_plus) < 0).length,
+    accounts: arAccounts.length,
+    credits31: preciseSum(arAccounts.flatMap((r) => [r.d31_60, r.d60_plus]).filter((v) => v < 0)),
     mostOverdue: [...arAccounts].sort((a, b) => overdue31(b) - overdue31(a)).slice(0, 5),
   };
 }
 
-/** Bands used to group the many narrow stock-turn classes into a few readable ones. */
-const TURN_BANDS = [
-  ["Under 3", 0, 3],
-  ["3–6", 3, 6],
-  ["6–12", 6, 12],
-  ["12–24", 12, 24],
-  ["24–48", 24, 48],
-  ["48+", 48, Infinity],
-];
-
-/** Inventory value, slow-mover value, and value by readable stock-turn band (totals unchanged). */
-export function inventorySummary(inventoryByClass) {
-  const total = preciseSum(inventoryByClass.map((r) => r.stock_value));
-  const slow = preciseSum(
-    inventoryByClass
-      .filter((r) => r.turns_floor !== null && r.turns_floor < SLOW_MOVER_MAX_TURNS)
-      .map((r) => r.stock_value),
-  );
-  const bands = TURN_BANDS.map(([band]) => ({ band, stock_value: 0, items: 0 }));
-  const unclassified = { band: "Unclassified", stock_value: 0, items: 0 };
-  for (const r of inventoryByClass) {
-    const i =
-      r.turns_floor === null ? -1 : TURN_BANDS.findIndex(([, lo, hi]) => r.turns_floor >= lo && r.turns_floor < hi);
-    const target = i < 0 ? unclassified : bands[i];
-    target.stock_value += r.stock_value;
-    target.items += r.items;
-  }
+/**
+ * Inventory value by stock-turn band, as published by the pipeline (etl/inventory.py).
+ * Turns = throughput / stock; slow movers turn under SLOW_MOVER_MAX_TURNS times.
+ */
+export function inventorySummary(inventoryByBand) {
+  const rows = [...inventoryByBand].sort((a, b) => a.band_order - b.band_order);
+  const total = preciseSum(rows.map((r) => r.stock_value));
+  const slow = preciseSum(rows.map((r) => r.slow_value));
   return {
     total,
     slow,
     slowShare: ratio(slow, total),
-    bands: (unclassified.items ? [...bands, unclassified] : bands).map((b) => ({
-      ...b,
-      share: ratio(b.stock_value, total),
-    })),
+    beyond12m: preciseSum(rows.map((r) => r.value_beyond_12m)),
+    // Bands with no items are left out; "No stock" items carry no value but are still counted.
+    bands: rows.filter((r) => r.items > 0).map((r) => ({ ...r, share: ratio(r.stock_value, total) })),
   };
 }
 
-/** Open order book total and the part dated STALE_ORDER_MONTHS or more before the latest actuals month. */
-export function openOrderSummary(openBook, latestPeriod) {
-  const staleBefore = shiftMonths(latestPeriod, -STALE_ORDER_MONTHS);
-  const total = preciseSum(openBook.map((r) => r.amount));
-  const stale = preciseSum(openBook.filter((r) => r.period <= staleBefore).map((r) => r.amount));
-  return { total, stale, staleShare: ratio(stale, total) };
+/** Open order book: reported total and its split by age and customer activity (OPEN_STATUSES). */
+export function openOrderSummary(data, region) {
+  const rows = data.open_orders_layers.filter(inRegion(region));
+  const total = preciseSum(rows.map((r) => r.amount));
+  const statuses = OPEN_STATUSES.map((st) => {
+    const amount = preciseSum(rows.map((r) => r[`${st.key}_amount`]));
+    return { ...st, amount, share: ratio(amount, total) };
+  });
+  const amountOf = (key) => statuses.find((st) => st.key === key).amount;
+  return {
+    total,
+    statuses,
+    old: amountOf("old_lapsed") + amountOf("old_active"),
+    lapsedCustomers: amountOf("old_lapsed") + amountOf("recent_lapsed"),
+    recentActive: amountOf("recent_active"),
+  };
+}
+
+/**
+ * Customers grouped by their sales rep, with the change vs prior year.
+ * Each customer also carries its last month with sales (over all months, all regions),
+ * so customers who stopped buying are visible. Reps are sorted worst change first.
+ */
+export function salesRepBreakdown(data, win, region, { channel = ALL, productGroup = ALL } = {}) {
+  const dim = new Map(data.customers.map((c) => [c.customer_id, c]));
+  // Product group needs the lazily loaded product x customer file; without it the panel cannot filter by group.
+  const source =
+    productGroup === ALL
+      ? data.customer_month
+      : data.product_customer_month.filter((r) => r.product_group === productGroup);
+  const inChannel = (id) => channel === ALL || dim.get(id)?.segment === channel;
+  const mainGroup = data.product_customer_month ? mainProductGroups(data.product_customer_month, win, region) : null;
+  const lastSale = new Map();
+  for (const r of data.customer_month) {
+    if (r.sales > 0 && (lastSale.get(r.customer_id) ?? "") < r.period) lastSale.set(r.customer_id, r.period);
+  }
+  const inWindow = new Set([...win.cur, ...win.py]);
+  const regionsOfCustomer = new Map();
+  for (const r of source) {
+    if (!inWindow.has(r.period) || !inRegion(region)(r)) continue;
+    const set = regionsOfCustomer.get(r.customer_id) || new Set();
+    set.add(r.region);
+    regionsOfCustomer.set(r.customer_id, set);
+  }
+  const reps = new Map();
+  for (const c of compareBy(source, win, (r) => r.customer_id, region)) {
+    if ((c.sales === 0 && c.pySales === 0) || !inChannel(c.key)) continue;
+    const rep = dim.get(c.key)?.sales_rep ?? "Unmapped";
+    const o = reps.get(rep) || { rep, customers: [], regions: new Set() };
+    const regions = regionsOfCustomer.get(c.key) ?? new Set();
+    regions.forEach((x) => o.regions.add(x));
+    o.customers.push({
+      ...c,
+      name: dim.get(c.key)?.name ?? c.key,
+      channel: dim.get(c.key)?.segment ?? "Unmapped",
+      mainGroup: mainGroup?.get(c.key) ?? null,
+      regions: [...regions].sort(),
+      lastSale: lastSale.get(c.key) ?? null,
+      stopped: c.pySales > 0 && c.sales <= 0,
+    });
+    reps.set(rep, o);
+  }
+  return [...reps.values()]
+    .map((o) => {
+      const sales = preciseSum(o.customers.map((c) => c.sales));
+      const pySales = preciseSum(o.customers.map((c) => c.pySales));
+      const stopped = o.customers.filter((c) => c.stopped);
+      return {
+        rep: o.rep,
+        regions: [...o.regions].sort(),
+        customers: o.customers.sort((a, b) => a.change - b.change),
+        sales,
+        pySales,
+        change: sales - pySales,
+        changePct: growth(sales, pySales),
+        active: o.customers.filter((c) => c.sales > 0).length,
+        activePy: o.customers.filter((c) => c.pySales > 0).length,
+        stoppedCount: stopped.length,
+        stoppedPySales: preciseSum(stopped.map((c) => c.pySales)),
+      };
+    })
+    .sort((a, b) => a.change - b.change);
+}
+
+/** Each customer's largest product group by sales in the window (current period, else prior year). */
+export function mainProductGroups(rows, win, region) {
+  const cur = new Set(win.cur);
+  const py = new Set(win.py);
+  const best = new Map(); // customer -> { cur: Map(group -> sales), py: Map }
+  for (const r of rows) {
+    const bucket = cur.has(r.period) ? "cur" : py.has(r.period) ? "py" : null;
+    if (!bucket || !inRegion(region)(r)) continue;
+    const o = best.get(r.customer_id) || { cur: new Map(), py: new Map() };
+    o[bucket].set(r.product_group, (o[bucket].get(r.product_group) || 0) + r.sales);
+    best.set(r.customer_id, o);
+  }
+  const top = (m) => [...m].filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
+  return new Map([...best].map(([id, o]) => [id, top(o.cur) ?? top(o.py)]));
+}
+
+/** The n biggest contributors to a total change, in its direction, plus everything else as one row. */
+function topContributors(rows, totalChange, n) {
+  const sign = totalChange < 0 ? 1 : -1; // declines: most negative first; growth: most positive first
+  const sorted = [...rows].sort((a, b) => sign * (a.change - b.change));
+  const top = sorted.slice(0, n);
+  const rest = sorted.slice(n);
+  const sum = (f) => preciseSum(rest.map(f));
+  const other = rest.length
+    ? { count: rest.length, sales: sum((r) => r.sales), pySales: sum((r) => r.pySales), change: sum((r) => r.change) }
+    : null;
+  return { top, other };
+}
+
+/**
+ * What drove a product group's change vs prior year: the customers and items behind it.
+ * Uses the lazily loaded drill-down files; ``reconciles`` proves they add back to product_month.
+ */
+export function productDrivers(data, win, region, group, n = 5) {
+  const dim = new Map(data.customers.map((c) => [c.customer_id, c]));
+  const itemDim = new Map(data.items.map((i) => [i.item_key, i]));
+  const headline = compareBy(data.product_month, win, (r) => r.product_group, region).find((r) => r.key === group);
+  if (!headline) return null;
+  const custSource = data.product_customer_month.filter((r) => r.product_group === group);
+  const itemSource = data.product_item_month.filter((r) => itemDim.get(r.item_key)?.product_group === group);
+  const custRows = compareBy(custSource, win, (r) => r.customer_id, region).map((c) => ({
+    ...c,
+    name: dim.get(c.key)?.name ?? c.key,
+    rep: dim.get(c.key)?.sales_rep,
+    channel: dim.get(c.key)?.segment,
+  }));
+  const itemRows = compareBy(itemSource, win, (r) => r.item_key, region).map((i) => ({
+    ...i,
+    name: itemDim.get(i.key)?.item ?? i.key,
+  }));
+  // Each published row is rounded to cents, so allow half a cent per row (as in reconcileView).
+  const inWindow = new Set([...win.cur, ...win.py]);
+  const rowsIn = (rows) => rows.filter((r) => inWindow.has(r.period)).length;
+  const tol = Math.max(0.2, (rowsIn(custSource) + rowsIn(itemSource) + rowsIn(data.product_month)) * 0.005);
+  const custTotal = preciseSum(custRows.map((c) => c.change));
+  const itemTotal = preciseSum(itemRows.map((i) => i.change));
+  return {
+    group,
+    ...headline,
+    customers: topContributors(custRows, headline.change, n),
+    items: topContributors(itemRows, headline.change, n),
+    reconciles: Math.abs(custTotal - headline.change) <= tol && Math.abs(itemTotal - headline.change) <= tol,
+    differences: { customers: custTotal - headline.change, items: itemTotal - headline.change },
+  };
 }
 
 /**
@@ -456,6 +672,20 @@ export function reconcileView(data, win, region) {
       tol,
     ],
   ];
+  checks.push([
+    "Sales rep breakdown sales = KPI sales",
+    preciseSum(salesRepBreakdown(data, win, region).map((r) => r.sales)),
+    sales,
+    tolFor(nRows(data.customer_month)),
+  ]);
+  // Open order book: the published breakdown must equal the open orders in region_month (all order months).
+  const openLayers = data.open_orders_layers.filter(inRegion(region));
+  checks.push([
+    "Open order book = open orders by region and month",
+    preciseSum(openLayers.map((r) => r.amount)),
+    preciseSum(data.region_month.filter(inRegion(region)).map((r) => r.open_orders)),
+    tolFor(openLayers.length),
+  ]);
   // The region split must add back to the total for the selection (no region lost or counted twice).
   const regions = [...new Set(data.region_month.filter(inRegion(region)).map((r) => r.region))];
   checks.push([

@@ -38,11 +38,11 @@ export function Delta({ value, text, higherIsBetter = true, suffix }) {
   );
 }
 
-export function StatTile({ label, value, children, hero = false }) {
+export function StatTile({ label, value, children, hero = false, textValue = false }) {
   return (
     <div className={`tile ${hero ? "tile-hero" : ""}`}>
       <div className="tile-label">{label}</div>
-      <div className="tile-value">{value}</div>
+      <div className={`tile-value${textValue ? " tile-value-text" : ""}`}>{value}</div>
       <div className="tile-deltas">{children}</div>
     </div>
   );
