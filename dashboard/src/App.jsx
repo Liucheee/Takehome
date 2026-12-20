@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { loadVerifiedData } from "./data/integrity.js";
+import { loadLazyDatasets, loadVerifiedData } from "./data/integrity.js";
 import {
   ALL,
   SLOW_MOVER_MAX_TURNS,
@@ -22,6 +22,7 @@ import {
   openOrderSummary,
   openOrdersTop,
   primaryRegion,
+  productDrivers,
   receivablesSummary,
   reconcileView,
   salesRepBreakdown,
@@ -35,6 +36,7 @@ import { STATUS, money, pct, percentDiff, full, status } from "./format.js";
 import { openLayerColors, regionColors, useTheme } from "./theme.js";
 import { Card, Delta, InlineBar, StatTile, StatusChip } from "./components/ui.jsx";
 import { SalesRepPanel } from "./components/SalesReps.jsx";
+import { ProductDrillPanel } from "./components/ProductDrill.jsx";
 import {
   ChangeBars,
   Columns,
@@ -75,6 +77,17 @@ function Dashboard({ manifest, dqReport, data, checks }) {
     return fromUrl.length ? regions.filter((r) => fromUrl.includes(r)) : regions;
   });
   const [split, setSplit] = useState(params.get("split") === "1");
+  // Customer and item detail: loaded and verified after the page is shown (lazy datasets in the manifest).
+  const [detail, setDetail] = useState({ status: "loading" });
+  useEffect(() => {
+    loadLazyDatasets(manifest)
+      .then((r) => setDetail({ status: "ready", ...r }))
+      .catch((error) => setDetail({ status: "failed", error }));
+  }, [manifest]);
+  const withDetail = useMemo(() => (detail.status === "ready" ? { ...data, ...detail.data } : data), [data, detail]);
+  const [repChannel, setRepChannel] = useState(ALL);
+  const [repGroup, setRepGroup] = useState(ALL);
+  const [drillGroup, setDrillGroup] = useState(null);
   useEffect(() => {
     const p = new URLSearchParams(window.location.search);
     picked.length === regions.length ? p.delete("regions") : p.set("regions", picked.join(","));
@@ -129,7 +142,27 @@ function Dashboard({ manifest, dqReport, data, checks }) {
   const opexAccounts = useMemo(() => expenseAccounts(data, win), [data, win]);
   const openBook = useMemo(() => openOrderBook(data, region), [data, region]);
   const openTop = useMemo(() => openOrdersTop(data, region), [data, region]);
-  const reps = useMemo(() => salesRepBreakdown(data, win, region), [data, win, region]);
+  const reps = useMemo(
+    () =>
+      salesRepBreakdown(withDetail, win, region, {
+        channel: repChannel,
+        productGroup: detail.status === "ready" ? repGroup : ALL,
+      }),
+    [withDetail, win, region, repChannel, repGroup, detail.status],
+  );
+  const repsAll = useMemo(() => salesRepBreakdown(data, win, region), [data, win, region]);
+  const groupsByChange = useMemo(() => [...products].sort((a, b) => a.change - b.change), [products]);
+  const worstGroup = groupsByChange[0]?.key ?? null;
+  const shownGroup = drillGroup && groupsByChange.some((g) => g.key === drillGroup) ? drillGroup : worstGroup;
+  const drivers = useMemo(
+    () => (detail.status === "ready" && shownGroup ? productDrivers(withDetail, win, region, shownGroup) : null),
+    [withDetail, win, region, shownGroup, detail.status],
+  );
+  const worstDrivers = useMemo(
+    () => (detail.status === "ready" && worstGroup ? productDrivers(withDetail, win, region, worstGroup) : null),
+    [withDetail, win, region, worstGroup, detail.status],
+  );
+  const channelNames = useMemo(() => [...new Set(data.customers.map((c) => c.segment))].sort(), [data]);
   const copyIndex = useMemo(() => monthCopyIndex(data), [data]);
 
   // Fail closed: if the view's own totals disagree, show no numbers.
@@ -165,7 +198,8 @@ function Dashboard({ manifest, dqReport, data, checks }) {
     cust,
     latest,
     copies,
-    reps,
+    reps: repsAll,
+    worstDrivers,
   });
 
   const maxCust = Math.max(...cust.top10.map((c) => c.sales), 1);
@@ -467,6 +501,16 @@ function Dashboard({ manifest, dqReport, data, checks }) {
           {split && <RegionLegend regions={splitRegions} colors={colors} />}
         </Card>
 
+        <ProductDrillPanel
+          groups={groupsByChange}
+          selected={shownGroup}
+          onSelect={setDrillGroup}
+          drivers={drivers}
+          status={detail.status}
+          win={win}
+          label={label}
+        />
+
         <Card
           title="Top 10 customers by sales"
           subtitle={`${win.label} · ${label} · ${pct(cust.top10Share, 0, false)} of sales`}
@@ -539,7 +583,18 @@ function Dashboard({ manifest, dqReport, data, checks }) {
           </table>
         </Card>
 
-        <SalesRepPanel reps={reps} win={win} label={label} />
+        <SalesRepPanel
+          reps={reps}
+          win={win}
+          label={label}
+          channels={channelNames}
+          groups={groupsByChange.map((g) => g.key).sort()}
+          channel={repChannel}
+          setChannel={setRepChannel}
+          group={repGroup}
+          setGroup={setRepGroup}
+          detailStatus={detail.status}
+        />
 
         <Card
           title="Operating expenses vs budget by account group"
@@ -794,7 +849,7 @@ function Dashboard({ manifest, dqReport, data, checks }) {
           <DataQualityPanel
             manifest={manifest}
             dqReport={dqReport}
-            browserChecks={checks}
+            browserChecks={detail.status === "ready" ? [...checks, ...detail.checks] : checks}
             viewChecks={viewChecks}
             win={win}
           />
@@ -823,6 +878,15 @@ const FLAGGED_ORDER_SHARE = 0.25; // flagged part of the open order book
 const AR_OVERDUE_SHARE = 0.05; // receivables overdue 31+ days
 const SLOW_INVENTORY_SHARE = 0.3; // inventory value turning under SLOW_MOVER_MAX_TURNS a year
 
+/** " Largest contributions: customer X (…) and item Y (…)." once the detail has loaded and reconciled. */
+function driverText(d, group) {
+  if (!d || d.group !== group || !d.reconciles) return "";
+  const c = d.customers.top[0];
+  const i = d.items.top[0];
+  if (!c || !i) return "";
+  return ` Largest contributions: customer ${c.name} (${money(c.change)}) and item ${i.name} (${money(i.change)}).`;
+}
+
 /** Plain-language call-outs, ordered by severity. Every number comes from metrics.js. */
 function buildAttention({
   k,
@@ -838,6 +902,7 @@ function buildAttention({
   latest,
   copies,
   reps,
+  worstDrivers,
 }) {
   const out = [];
   for (const c of copies) {
@@ -890,7 +955,7 @@ function buildAttention({
   if (pdrop && pdrop.change < 0) {
     out.push({
       s: STATUS.watch,
-      text: `${pdrop.key} has the largest product decline: ${money(pdrop.change)} (${pct(pdrop.changePct)}) vs prior year.`,
+      text: `${pdrop.key} has the largest product decline: ${money(pdrop.change)} (${pct(pdrop.changePct)}) vs prior year.${driverText(worstDrivers, pdrop.key)}`,
     });
   }
   out.push({

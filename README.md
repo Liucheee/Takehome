@@ -77,7 +77,7 @@ Any other duplicate key, where two rows share a key but carry different data, is
 
 ### Output files (`dashboard/public/data/`, ~450 KB in total)
 
-The dashboard loads 14 small pre-aggregated files instead of the 12 MB fact table. Each file has only the detail its panel needs.
+The dashboard loads 15 small pre-aggregated files instead of the 12 MB fact table. Each file has only the detail its panel needs. Two more detailed files (marked `lazy` in the manifest, about 1.9 MB together) are fetched only after the page is shown, and go through the same checksum, row-count and input-total checks before they are used.
 
 | File | Detail level |
 |---|---|
@@ -86,6 +86,8 @@ The dashboard loads 14 small pre-aggregated files instead of the 12 MB fact tabl
 | `expense_month`, `expense_account_month` | month × region × account group; month × account |
 | `ar_accounts`, `inventory_by_class`, `inventory_slow_movers` | undated snapshot positions |
 | `open_orders_layers` | order month × region × credibility layer: open amount and lines (reconciled to the input open-order total and line count) |
+| `product_customer_month`, `product_item_month` (lazy) | month × region × product group × customer; month × region × item: sales, margin, quantity (reconciled to the input totals) |
+| `items` | item lookup: key, description, product group |
 | `month_copies` | one row per actuals month: the earlier month it most resembles and how many invoice lines are identical (lines and sales reconciled to the input totals) |
 | `open_orders_top` | the 10 largest open orders per region, with the flags that apply to them |
 | `customers`, `calendar` | lookup tables for the dashboard |
@@ -121,7 +123,8 @@ The dashboard loads 14 small pre-aggregated files instead of the 12 MB fact tabl
 
   These are review flags, not corrections. The reported total is unchanged and still reconciles to the source. The pipeline logs the duplicate and oversized lines as warnings (`V12`). A table lists the largest open orders so they can be followed up.
 
-- **Sales rep panel.** Customers grouped by their sales rep (`CustomerMaster` → `SalesRepMaster`), worst change vs prior year first. Click a rep to see their customers, each with the last month they bought anything. Sales rep is the only customer grouping with names; Business Family, Zone Mgr, Regional Sales Mgr and Distribution Channel Mgr are codes with no lookup table, and there is no parent-company link between customers.
+- **What drove the product group change.** Pick a product group (it defaults to the largest decline) to see the customers and items that contributed most to its change, plus an *All other* row so the parts add back to the total. If the detail files fail verification, or do not add back to the product total, the panel shows no figures. The product-decline attention item names the largest customer and item behind it.
+- **Sales rep panel.** Customers grouped by their sales rep (`CustomerMaster` → `SalesRepMaster`), worst change vs prior year first. Click a rep to see their customers, each with their channel, main product group and the last month they bought anything. *Channel* and *Product group* filters restrict the panel to one channel or product group (the product group filter becomes available once the detail files have loaded). Sales rep is the only customer grouping with names; Business Family, Zone Mgr, Regional Sales Mgr and Distribution Channel Mgr are codes with no lookup table, and there is no parent-company link between customers.
 - **Copied months.** When the selected period contains a month flagged by check V13, a red notice and an attention item say so, and the month picker marks it, e.g. *May 2012 (repeats 2011-11)*.
 
 ### Things noticed in the data
@@ -147,6 +150,7 @@ The dashboard loads 14 small pre-aggregated files instead of the 12 MB fact tabl
 
   Repeats between consecutive months are almost nonexistent, so these are not standing orders. **May 2012, the latest month and the dashboard default, is a complete copy of November 2011**, which adds to the doubt about whether it is a real, closed month. Totals are still published as delivered and reconcile to the source.
 - **The customer losses cluster in October 2011.** 17 customers last bought that month; they had 10.9M of sales in 2011 (39% of the year). By sales rep, Karl Anderson's book (Paracel and Fins) went from 3.72M in YTD May 2011 to nothing, while Michael Stephens (Tandy Corporation) and Edward Smith (Road Warrior, Unison) grew by 3.79M and 2.63M.
+- **The Alcoholic Beverages decline (−419K, −84%) is one customer.** J. S. Lee Associates (Europe, Bottle Shops) bought 438K of Walrus White Zinfandel Wine in YTD May 2011, in bulk orders of 600–1,600 units at 119.03 a unit, and nothing in 2012. Without that customer the product group grew from 59K to 78K (+33%). Part of the 2011 base is in February 2011, a copied month.
 - `AccountMaster` lists 52 balance-sheet accounts whose group is not in `AccountGroupMaster`. No expenses are booked to them, so this is a warning, not a failure.
 
 ### Deliberately not used

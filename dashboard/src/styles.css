@@ -645,3 +645,22 @@ select {
 .notice.copy {
   border-left-color: var(--critical);
 }
+
+.rep-filters,
+.drill-pick {
+  display: flex;
+  gap: 12px;
+  font-size: 12px;
+  color: var(--ink2);
+  align-items: center;
+}
+.drill-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 24px;
+}
+@media (max-width: 900px) {
+  .drill-grid {
+    grid-template-columns: 1fr;
+  }
+}

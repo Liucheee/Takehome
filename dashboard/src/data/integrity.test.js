@@ -15,6 +15,7 @@ import {
   openOrderBook,
   openOrderSummary,
   openOrdersTop,
+  productDrivers,
   OPEN_LAYERS,
   receivablesSummary,
   reconcileView,
@@ -244,6 +245,48 @@ describe.skipIf(!haveData)("published pipeline output", () => {
     expect(may.map((r) => [r.period, r.match_period])).toEqual([["2012-05", "2011-11"]]);
     expect(copiedMonths(data, ["2012-04"])).toEqual([]);
     expect(sum(data.month_copies.map((r) => r.lines))).toBe(manifest.input_control_totals.sales_lines);
+  });
+
+  it("productDrivers: Alcoholic Beverages decline is J. S. Lee Associates buying Walrus White Zinfandel", () => {
+    const d = productDrivers(data, win, ALL, "Alcoholic Beverages");
+    expect(d.reconciles).toBe(true);
+    expect(d.customers.top[0].name).toBe("J. S. Lee Associates");
+    expect(d.items.top[0].name).toBe("Walrus White Zinfandel Wine");
+    const parts = (x) => sum(x.top.map((r) => r.change)) + (x.other?.change ?? 0);
+    expect(Math.abs(parts(d.customers) - d.change)).toBeLessThan(0.5);
+    expect(Math.abs(parts(d.items) - d.change)).toBeLessThan(0.5);
+    // every product group, every region: the drill-down adds back to product_month
+    const groups = [...new Set(data.product_month.map((r) => r.product_group))];
+    for (const region of [ALL, ...allRegions]) {
+      for (const g of groups) {
+        const x = productDrivers(data, win, region, g);
+        if (x) expect(x.reconciles, `${g} ${region}`).toBe(true);
+      }
+    }
+  });
+
+  it("salesRepBreakdown filters: channel matches channel_month, product group matches product_month", () => {
+    const seg = "Bottle Shops";
+    const byChannel = salesRepBreakdown(data, win, ALL, { channel: seg });
+    const channelSales = sum(
+      data.channel_month.filter((r) => r.segment === seg && win.cur.includes(r.period)).map((r) => r.sales),
+    );
+    expect(Math.abs(sum(byChannel.map((r) => r.sales)) - channelSales)).toBeLessThan(0.5);
+    const g = "Alcoholic Beverages";
+    const byGroup = salesRepBreakdown(data, win, ALL, { productGroup: g });
+    const groupSales = sum(
+      data.product_month.filter((r) => r.product_group === g && win.cur.includes(r.period)).map((r) => r.sales),
+    );
+    expect(Math.abs(sum(byGroup.map((r) => r.sales)) - groupSales)).toBeLessThan(0.5);
+    expect(byGroup.flatMap((r) => r.customers).every((c) => c.mainGroup !== undefined)).toBe(true);
+  });
+
+  it("detailed drill-down files are lazy; everything else loads up front", () => {
+    const lazy = manifest.datasets
+      .filter((d) => d.lazy)
+      .map((d) => d.dataset)
+      .sort();
+    expect(lazy).toEqual(["product_customer_month", "product_item_month"]);
   });
 
   it("customerSummary: top 10, lost customers and decliners", () => {

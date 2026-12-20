@@ -469,12 +469,51 @@ def build_open_orders(t: Dict[str, pd.DataFrame], customers: pd.DataFrame, repor
     return {"layers": layers.reset_index(drop=True), "top": top.reset_index(drop=True)}
 
 
+def build_product_drill(t: Dict[str, pd.DataFrame], lines: pd.DataFrame, report: DQReport) -> Dict[str, pd.DataFrame]:
+    """Product group drill-down: sales by customer and by item, plus an item lookup.
+
+    Too detailed for the first page load, so Load marks the two monthly files as lazy:
+    the dashboard fetches and verifies them only after the main page is shown.
+    """
+    measures = dict(sales=("sales", "sum"), margin=("margin", "sum"), qty=("qty", "sum"))
+    by_customer = _agg(lines, ["period", "region", "product_group", "customer_id"], measures)
+    by_item = _agg(lines.rename(columns={"Item-Branch Key": "item_key"}), ["period", "region", "item_key"], measures)
+
+    # Item names come from the fact lines (Line Desc 1); each item key must have exactly one.
+    f = t["FactTable"]
+    names = f.loc[f["row_class"] == "invoiced", ["Item-Branch Key", "Line Desc 1"]].drop_duplicates()
+    report.check(
+        STAGE,
+        "T05.item_name_unique",
+        "every invoiced item key has exactly one description (Line Desc 1)",
+        not names["Item-Branch Key"].duplicated().any(),
+        items_with_several_names=int(names["Item-Branch Key"].duplicated().sum()),
+    )
+    groups = lines[["Item-Branch Key", "product_group"]].drop_duplicates()
+    report.check(
+        STAGE,
+        "T06.item_one_product_group",
+        "every item belongs to exactly one product group",
+        not groups["Item-Branch Key"].duplicated().any(),
+        items_in_several_groups=int(groups["Item-Branch Key"].duplicated().sum()),
+    )
+    items = (
+        groups.drop_duplicates("Item-Branch Key")
+        .merge(names.drop_duplicates("Item-Branch Key"), on="Item-Branch Key", how="left")
+        .rename(columns={"Item-Branch Key": "item_key", "Line Desc 1": "item"})
+        .sort_values("item_key")[["item_key", "item", "product_group"]]
+        .reset_index(drop=True)
+    )
+    return {"by_customer": by_customer, "by_item": by_item, "items": items}
+
+
 def transform(t: Dict[str, pd.DataFrame], report: DQReport) -> Dict[str, pd.DataFrame]:
     lines = _enrich_sales_lines(t, report)
     customers = build_customers(t, report)
     exp_group, exp_account = build_expenses(t, report)
     inv = build_inventory(t)
     open_book = build_open_orders(t, customers, report)
+    drill = build_product_drill(t, lines, report)
 
     m = dict(sales=("sales", "sum"), margin=("margin", "sum"))
     out = {
@@ -492,6 +531,9 @@ def transform(t: Dict[str, pd.DataFrame], report: DQReport) -> Dict[str, pd.Data
         "open_orders_layers": open_book["layers"],
         "open_orders_top": open_book["top"],
         "month_copies": compare_months(t["FactTable"]),
+        "product_customer_month": drill["by_customer"],
+        "product_item_month": drill["by_item"],
+        "items": drill["items"],
     }
     report.gate(STAGE)
     return out

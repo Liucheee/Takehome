@@ -478,23 +478,30 @@ export function monthCopyIndex(data) {
  * Each customer also carries its last month with sales (over all months, all regions),
  * so customers who stopped buying are visible. Reps are sorted worst change first.
  */
-export function salesRepBreakdown(data, win, region) {
+export function salesRepBreakdown(data, win, region, { channel = ALL, productGroup = ALL } = {}) {
   const dim = new Map(data.customers.map((c) => [c.customer_id, c]));
+  // Product group needs the lazily loaded product x customer file; without it the panel cannot filter by group.
+  const source =
+    productGroup === ALL
+      ? data.customer_month
+      : data.product_customer_month.filter((r) => r.product_group === productGroup);
+  const inChannel = (id) => channel === ALL || dim.get(id)?.segment === channel;
+  const mainGroup = data.product_customer_month ? mainProductGroups(data.product_customer_month, win, region) : null;
   const lastSale = new Map();
   for (const r of data.customer_month) {
     if (r.sales > 0 && (lastSale.get(r.customer_id) ?? "") < r.period) lastSale.set(r.customer_id, r.period);
   }
   const inWindow = new Set([...win.cur, ...win.py]);
   const regionsOfCustomer = new Map();
-  for (const r of data.customer_month) {
+  for (const r of source) {
     if (!inWindow.has(r.period) || !inRegion(region)(r)) continue;
     const set = regionsOfCustomer.get(r.customer_id) || new Set();
     set.add(r.region);
     regionsOfCustomer.set(r.customer_id, set);
   }
   const reps = new Map();
-  for (const c of compareBy(data.customer_month, win, (r) => r.customer_id, region)) {
-    if (c.sales === 0 && c.pySales === 0) continue;
+  for (const c of compareBy(source, win, (r) => r.customer_id, region)) {
+    if ((c.sales === 0 && c.pySales === 0) || !inChannel(c.key)) continue;
     const rep = dim.get(c.key)?.sales_rep ?? "Unmapped";
     const o = reps.get(rep) || { rep, customers: [], regions: new Set() };
     const regions = regionsOfCustomer.get(c.key) ?? new Set();
@@ -502,6 +509,8 @@ export function salesRepBreakdown(data, win, region) {
     o.customers.push({
       ...c,
       name: dim.get(c.key)?.name ?? c.key,
+      channel: dim.get(c.key)?.segment ?? "Unmapped",
+      mainGroup: mainGroup?.get(c.key) ?? null,
       regions: [...regions].sort(),
       lastSale: lastSale.get(c.key) ?? null,
       stopped: c.pySales > 0 && c.sales <= 0,
@@ -528,6 +537,72 @@ export function salesRepBreakdown(data, win, region) {
       };
     })
     .sort((a, b) => a.change - b.change);
+}
+
+/** Each customer's largest product group by sales in the window (current period, else prior year). */
+export function mainProductGroups(rows, win, region) {
+  const cur = new Set(win.cur);
+  const py = new Set(win.py);
+  const best = new Map(); // customer -> { cur: Map(group -> sales), py: Map }
+  for (const r of rows) {
+    const bucket = cur.has(r.period) ? "cur" : py.has(r.period) ? "py" : null;
+    if (!bucket || !inRegion(region)(r)) continue;
+    const o = best.get(r.customer_id) || { cur: new Map(), py: new Map() };
+    o[bucket].set(r.product_group, (o[bucket].get(r.product_group) || 0) + r.sales);
+    best.set(r.customer_id, o);
+  }
+  const top = (m) => [...m].filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
+  return new Map([...best].map(([id, o]) => [id, top(o.cur) ?? top(o.py)]));
+}
+
+/** The n biggest contributors to a total change, in its direction, plus everything else as one row. */
+function topContributors(rows, totalChange, n) {
+  const sign = totalChange < 0 ? 1 : -1; // declines: most negative first; growth: most positive first
+  const sorted = [...rows].sort((a, b) => sign * (a.change - b.change));
+  const top = sorted.slice(0, n);
+  const rest = sorted.slice(n);
+  const sum = (f) => preciseSum(rest.map(f));
+  const other = rest.length
+    ? { count: rest.length, sales: sum((r) => r.sales), pySales: sum((r) => r.pySales), change: sum((r) => r.change) }
+    : null;
+  return { top, other };
+}
+
+/**
+ * What drove a product group's change vs prior year: the customers and items behind it.
+ * Uses the lazily loaded drill-down files; ``reconciles`` proves they add back to product_month.
+ */
+export function productDrivers(data, win, region, group, n = 5) {
+  const dim = new Map(data.customers.map((c) => [c.customer_id, c]));
+  const itemDim = new Map(data.items.map((i) => [i.item_key, i]));
+  const headline = compareBy(data.product_month, win, (r) => r.product_group, region).find((r) => r.key === group);
+  if (!headline) return null;
+  const custSource = data.product_customer_month.filter((r) => r.product_group === group);
+  const itemSource = data.product_item_month.filter((r) => itemDim.get(r.item_key)?.product_group === group);
+  const custRows = compareBy(custSource, win, (r) => r.customer_id, region).map((c) => ({
+    ...c,
+    name: dim.get(c.key)?.name ?? c.key,
+    rep: dim.get(c.key)?.sales_rep,
+    channel: dim.get(c.key)?.segment,
+  }));
+  const itemRows = compareBy(itemSource, win, (r) => r.item_key, region).map((i) => ({
+    ...i,
+    name: itemDim.get(i.key)?.item ?? i.key,
+  }));
+  // Each published row is rounded to cents, so allow half a cent per row (as in reconcileView).
+  const inWindow = new Set([...win.cur, ...win.py]);
+  const rowsIn = (rows) => rows.filter((r) => inWindow.has(r.period)).length;
+  const tol = Math.max(0.2, (rowsIn(custSource) + rowsIn(itemSource) + rowsIn(data.product_month)) * 0.005);
+  const custTotal = preciseSum(custRows.map((c) => c.change));
+  const itemTotal = preciseSum(itemRows.map((i) => i.change));
+  return {
+    group,
+    ...headline,
+    customers: topContributors(custRows, headline.change, n),
+    items: topContributors(itemRows, headline.change, n),
+    reconciles: Math.abs(custTotal - headline.change) <= tol && Math.abs(itemTotal - headline.change) <= tol,
+    differences: { customers: custTotal - headline.change, items: itemTotal - headline.change },
+  };
 }
 
 /**

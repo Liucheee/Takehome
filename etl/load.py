@@ -42,6 +42,8 @@ RECONCILIATION: Dict[str, Dict[str, str]] = {
         "open_lines": "open_order_lines",
         "budget": "budget_amount",
     },
+    "product_customer_month": {"sales": "sales_amount", "margin": "sales_margin", "qty": "sales_quantity"},
+    "product_item_month": {"sales": "sales_amount", "margin": "sales_margin", "qty": "sales_quantity"},
     "month_copies": {"sales": "sales_amount", "lines": "sales_lines"},
     "open_orders_layers": {"amount": "open_order_amount", "lines": "open_order_lines"},
     "product_month": {"sales": "sales_amount", "margin": "sales_margin", "qty": "sales_quantity"},
@@ -58,6 +60,10 @@ RECONCILIATION: Dict[str, Dict[str, str]] = {
     },
     "inventory_by_class": {"stock_value": "inventory_stock_value", "stock_units": "inventory_stock_units"},
 }
+
+
+# Detailed datasets the dashboard loads only after the main page is shown (still checksum-verified).
+LAZY_DATASETS = {"product_customer_month", "product_item_month"}
 
 
 def _serialise(name: str, df: pd.DataFrame) -> bytes:
@@ -187,6 +193,7 @@ def load(
                 "bytes": len(blob),
                 "rows": len(outputs[name]),
                 "control_totals": controls.get(name, {}),
+                "lazy": name in LAZY_DATASETS,
             }
         )
 
