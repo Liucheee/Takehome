@@ -6,6 +6,7 @@ import {
   comparisonWindow,
   compareBy,
   compareBySplit,
+  copiedMonths,
   customerSummary,
   inventorySummary,
   kpis,
@@ -17,6 +18,7 @@ import {
   OPEN_LAYERS,
   receivablesSummary,
   reconcileView,
+  salesRepBreakdown,
   regionsOf,
   shiftMonths,
   toSelection,
@@ -218,6 +220,30 @@ describe.skipIf(!haveData)("published pipeline output", () => {
     expect(top.every((r) => r.region === "Asia" || r.region === "Europe")).toBe(true);
     top.slice(1).forEach((r, i) => expect(r.amount).toBeLessThanOrEqual(top[i].amount));
     expect(top.every((r) => r.flagged_amount <= r.amount + 0.005)).toBe(true);
+  });
+
+  it("salesRepBreakdown: reps add up to KPI sales and each rep to its customers", () => {
+    for (const sel of [ALL, ["Europe"], ["Americas", "Asia"]]) {
+      const reps = salesRepBreakdown(data, win, sel);
+      const k = kpis(data, win, sel);
+      expect(Math.abs(sum(reps.map((r) => r.sales)) - k.sales)).toBeLessThan(0.5);
+      expect(Math.abs(sum(reps.map((r) => r.pySales)) - k.pySales)).toBeLessThan(0.5);
+      for (const r of reps) {
+        expect(r.sales).toBeCloseTo(sum(r.customers.map((c) => c.sales)), 6);
+        expect(r.stoppedCount).toBe(r.customers.filter((c) => c.pySales > 0 && c.sales <= 0).length);
+      }
+      reps.slice(1).forEach((r, i) => expect(r.change).toBeGreaterThanOrEqual(reps[i].change));
+    }
+    const karl = salesRepBreakdown(data, win, ALL).find((r) => r.rep === "Karl Anderson");
+    expect(karl.sales).toBe(0);
+    expect(karl.customers.find((c) => c.name === "Paracel").lastSale).toBe("2011-10");
+  });
+
+  it("copiedMonths: May 2012 is flagged as a copy of November 2011; month_copies reconciles", () => {
+    const may = copiedMonths(data, ["2012-05"]);
+    expect(may.map((r) => [r.period, r.match_period])).toEqual([["2012-05", "2011-11"]]);
+    expect(copiedMonths(data, ["2012-04"])).toEqual([]);
+    expect(sum(data.month_copies.map((r) => r.lines))).toBe(manifest.input_control_totals.sales_lines);
   });
 
   it("customerSummary: top 10, lost customers and decliners", () => {

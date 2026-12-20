@@ -40,6 +40,10 @@ OPEN_ORDER_STALE_MONTHS = 6
 # How many of the largest open orders are published per region for review.
 OPEN_ORDERS_PUBLISHED_PER_REGION = 10
 
+# A month whose invoice lines are at least this share identical (customer, item, quantity,
+# amount) to one earlier month is reported as a copy of that month.
+COPIED_MONTH_SHARE = 0.9
+
 
 @dataclass(frozen=True)
 class TableSpec:

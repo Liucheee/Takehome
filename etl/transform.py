@@ -20,6 +20,7 @@ from .config import (
     SLOW_MOVERS_PUBLISHED,
 )
 from .dq import DQReport, exact_sum
+from .month_copies import compare_months
 from .open_orders import FLAG_COLUMNS, LAYERS, classify_open_lines
 
 STAGE = "transform"
@@ -490,6 +491,7 @@ def transform(t: Dict[str, pd.DataFrame], report: DQReport) -> Dict[str, pd.Data
         "inventory_slow_movers": inv["slow_movers"],
         "open_orders_layers": open_book["layers"],
         "open_orders_top": open_book["top"],
+        "month_copies": compare_months(t["FactTable"]),
     }
     report.gate(STAGE)
     return out

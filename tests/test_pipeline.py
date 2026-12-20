@@ -18,6 +18,7 @@ from etl import config
 from etl.config import TableSpec
 from etl.dq import DataQualityError, DQReport
 from etl.load import _publish, reconcile
+from etl.month_copies import compare_months
 from etl.open_orders import classify_open_lines
 from etl.pipeline import run
 from etl.transform import safe_join
@@ -106,6 +107,31 @@ def test_open_lines_get_exactly_one_layer_first_rule_wins():
     o = classify_open_lines(fact)
     assert o["layer"].tolist() == ["recent", "duplicate", "oversized", "lapsed", "stale", "recent", "oversized"]
     assert len(o) == 7 and o["Open Order Amount"].sum() == 1650.0
+
+
+def test_month_that_repeats_an_earlier_month_is_flagged():
+    def inv(period, cust, item, qty, amount):
+        return {
+            "row_class": "invoiced",
+            "period": period,
+            "CustKey": cust,
+            "Item-Branch Key": item,
+            "Sales Quantity": qty,
+            "Sales Amount": amount,
+        }
+
+    base = [("c1", "A", 1.0, 10.0), ("c1", "B", 2.0, 20.0), ("c2", "A", 1.0, 10.0)]
+    fact = pd.DataFrame(
+        [inv("2012-01", *b) for b in base]
+        + [inv("2012-02", "c3", "C", 5.0, 50.0)]  # unrelated month
+        + [inv("2012-03", *b) for b in base]  # full copy of January
+        + [inv("2012-04", *base[0]), inv("2012-04", "c3", "D", 1.0, 5.0)]  # half the lines repeat
+    )
+    m = compare_months(fact).set_index("period")
+    assert m.loc["2012-03", "match_period"] == "2012-01"
+    assert m.loc["2012-03", "is_copy"] and m.loc["2012-03", "identical_sales"] == 40.0
+    assert not m.loc["2012-04", "is_copy"] and m.loc["2012-04", "identical_share"] == 0.5
+    assert not m.loc["2012-01", "is_copy"] and m.loc["2012-01", "match_period"] is None
 
 
 def test_reconcile_fails_when_output_total_drifts(monkeypatch):

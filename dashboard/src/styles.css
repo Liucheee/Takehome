@@ -625,3 +625,23 @@ select {
 .tbl th.num {
   white-space: normal;
 }
+
+/* Sales rep panel: rep rows expand to show their customers */
+.rep-row {
+  cursor: pointer;
+}
+.rep-row .link-btn {
+  font-size: inherit;
+  color: var(--ink);
+  padding: 0;
+  text-align: left;
+}
+.rep-customer td:first-child {
+  padding-left: 24px;
+}
+.rep-customer td {
+  color: var(--ink2);
+}
+.notice.copy {
+  border-left-color: var(--critical);
+}

@@ -47,7 +47,7 @@ The code in `etl/` has one module per step, and each step ends with a data-quali
 | Step | Module | What it does |
 |---|---|---|
 | 1. Extract | `extract.py` | Reads each CSV as text. Only `\N` counts as missing, and IDs stay IDs. Rejects rows with the wrong number of fields. Checks columns against the contract in `config.py`. Records each file's SHA-256 and row count. Takes the **input control totals** from the raw text before any cleaning. |
-| 2. Validate | `validate.py` | Converts types. Removes duplicate keys (see below). Proves the rules that Transform relies on: referential integrity, `Sales = Cost + Margin` on every line, `MonthlyRegionKey = Region_YYYYMM`, the fact row types, AR ageing agreeing with the AR summary, a contiguous calendar, and a budget row for every region and month. Warns about open order lines that look unreliable (see *Open order book* below). |
+| 2. Validate | `validate.py` | Converts types. Removes duplicate keys (see below). Proves the rules that Transform relies on: referential integrity, `Sales = Cost + Margin` on every line, `MonthlyRegionKey = Region_YYYYMM`, the fact row types, AR ageing agreeing with the AR summary, a contiguous calendar, and a budget row for every region and month. Warns about open order lines that look unreliable (see *Open order book* below) and about months whose invoice lines repeat an earlier month (see *Copied months* below). |
 | 3. Transform | `transform.py` | Builds the aggregates. Every join goes through `safe_join`, which first checks the lookup key is unique, then checks that the join added or lost no rows and changed no measure total. Budget is joined only after sales are aggregated to region × month, so it can never be repeated across sales lines. |
 | 4. Load | `load.py` | Writes compact columnar JSON. Re-reads every file and **reconciles each measure to the input control totals**, allowing for nothing beyond the worst-case rounding error. Writes `manifest.json` with checksums and control totals. Files are written to a staging folder and only swapped in when every check has passed. |
 
@@ -68,7 +68,7 @@ Any other duplicate key, where two rows share a key but carry different data, is
 
 - **Pipeline:** about 290 checks across extract, validate, transform and load. The full list is in `output/audit/dq_checks.csv`. A failed check stops the run before anything is published.
 - **Browser** (`dashboard/src/data/integrity.js`): before rendering, the dashboard checks the SHA-256 and row count of every file. It re-adds every measure column and compares the result with both the manifest total and the **input total from the raw CSVs**. Any mismatch shows a "Dashboard blocked" screen instead of figures.
-- **View reconciliation** (`metrics.js`): every time a filter changes, the dashboard checks that the headline sales, margin and opex equal the totals in the product, channel, customer, region and expense-account breakdowns, and that the open order layers add up to the open orders in `region_month`.
+- **View reconciliation** (`metrics.js`): every time a filter changes, the dashboard checks that the headline sales, margin and opex equal the totals in the product, channel, customer, region and expense-account breakdowns, the sales rep breakdown, and that the open order layers add up to the open orders in `region_month`.
 - The *Data quality and reconciliation* panel at the bottom of the dashboard shows these results.
 - **Tests:**
   - `tests/test_pipeline.py` corrupts copies of the CSVs: a conflicting duplicate key, a broken margin, a malformed row, text in a numeric field, and an orphan customer. Each test checks that the run fails and nothing is published.
@@ -77,7 +77,7 @@ Any other duplicate key, where two rows share a key but carry different data, is
 
 ### Output files (`dashboard/public/data/`, ~450 KB in total)
 
-The dashboard loads 13 small pre-aggregated files instead of the 12 MB fact table. Each file has only the detail its panel needs.
+The dashboard loads 14 small pre-aggregated files instead of the 12 MB fact table. Each file has only the detail its panel needs.
 
 | File | Detail level |
 |---|---|
@@ -86,6 +86,7 @@ The dashboard loads 13 small pre-aggregated files instead of the 12 MB fact tabl
 | `expense_month`, `expense_account_month` | month × region × account group; month × account |
 | `ar_accounts`, `inventory_by_class`, `inventory_slow_movers` | undated snapshot positions |
 | `open_orders_layers` | order month × region × credibility layer: open amount and lines (reconciled to the input open-order total and line count) |
+| `month_copies` | one row per actuals month: the earlier month it most resembles and how many invoice lines are identical (lines and sales reconciled to the input totals) |
 | `open_orders_top` | the 10 largest open orders per region, with the flags that apply to them |
 | `customers`, `calendar` | lookup tables for the dashboard |
 | `manifest.json`, `dq_report.json` | checksums, control totals and the full check results |
@@ -120,6 +121,9 @@ The dashboard loads 13 small pre-aggregated files instead of the 12 MB fact tabl
 
   These are review flags, not corrections. The reported total is unchanged and still reconciles to the source. The pipeline logs the duplicate and oversized lines as warnings (`V12`). A table lists the largest open orders so they can be followed up.
 
+- **Sales rep panel.** Customers grouped by their sales rep (`CustomerMaster` → `SalesRepMaster`), worst change vs prior year first. Click a rep to see their customers, each with the last month they bought anything. Sales rep is the only customer grouping with names; Business Family, Zone Mgr, Regional Sales Mgr and Distribution Channel Mgr are codes with no lookup table, and there is no parent-company link between customers.
+- **Copied months.** When the selected period contains a month flagged by check V13, a red notice and an attention item say so, and the month picker marks it, e.g. *May 2012 (repeats 2011-11)*.
+
 ### Things noticed in the data
 
 - **Fact table row types.** `FactTable` mixes 4 kinds of row:
@@ -132,6 +136,17 @@ The dashboard loads 13 small pre-aggregated files instead of the 12 MB fact tabl
 - **Regional expenses look allocated, not booked locally.** Every region shows exactly the same expense variance against budget in every month. Judge cost control at company level.
 - **Sales are concentrated and swing a lot from year to year.** One customer bought 9.2M in 2011 and nothing so far in 2012, and regional growth rates swing hugely. The dashboard flags customers lost and shows growth off a tiny base as ">+999%".
 - **The open-order book looks stale and inflated.** 97% of the 6.04M is dated Sep–Nov 2011, and 5.04M (83%) is duplicate copies, lines larger than the item has ever invoiced, or orders from customers with no 2012 sales. Two customers (Paracel and Renegade info Crew) hold 4.1M of it. Cancellations stop completely from December 2011, which suggests the old orders were never cleaned up rather than being real backlog.
+- **Some months repeat an earlier month line for line.** For each month the pipeline finds the earlier month with the most identical invoice lines (same customer, item, quantity and amount; invoice numbers always differ). Four months are 90% or more identical and are flagged as copies (check V13, a warning):
+
+  | Month | Repeats | Identical lines |
+  |---|---|---|
+  | 2010-07 | 2010-01 | 92% of 1,699 |
+  | 2011-02 | 2010-11 | 100% of 1,206 |
+  | 2011-10 | 2011-08 | 96% of 2,162 |
+  | 2012-05 | 2011-11 | 100% of 1,700 |
+
+  Repeats between consecutive months are almost nonexistent, so these are not standing orders. **May 2012, the latest month and the dashboard default, is a complete copy of November 2011**, which adds to the doubt about whether it is a real, closed month. Totals are still published as delivered and reconcile to the source.
+- **The customer losses cluster in October 2011.** 17 customers last bought that month; they had 10.9M of sales in 2011 (39% of the year). By sales rep, Karl Anderson's book (Paracel and Fins) went from 3.72M in YTD May 2011 to nothing, while Michael Stephens (Tandy Corporation) and Edward Smith (Road Warrior, Unison) grew by 3.79M and 2.63M.
 - `AccountMaster` lists 52 balance-sheet accounts whose group is not in `AccountGroupMaster`. No expenses are booked to them, so this is a warning, not a failure.
 
 ### Deliberately not used
@@ -143,7 +158,7 @@ The dashboard loads 13 small pre-aggregated files instead of the 12 MB fact tabl
 ## Repository layout
 
 ```
-etl/                 Python pipeline (config, extract, validate, transform, load, pipeline, open_orders)
+etl/                 Python pipeline (config, extract, validate, transform, load, pipeline, open_orders, month_copies)
 tests/               pipeline tests (pytest)
 dashboard/           React + Vite + Recharts dashboard
   src/data/          integrity.js (browser DQ gate), metrics.js (all calculations)

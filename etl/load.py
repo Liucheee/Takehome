@@ -42,6 +42,7 @@ RECONCILIATION: Dict[str, Dict[str, str]] = {
         "open_lines": "open_order_lines",
         "budget": "budget_amount",
     },
+    "month_copies": {"sales": "sales_amount", "lines": "sales_lines"},
     "open_orders_layers": {"amount": "open_order_amount", "lines": "open_order_lines"},
     "product_month": {"sales": "sales_amount", "margin": "sales_margin", "qty": "sales_quantity"},
     "channel_month": {"sales": "sales_amount", "margin": "sales_margin"},

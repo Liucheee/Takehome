@@ -460,6 +460,77 @@ export function openOrderSummary(data, region) {
 }
 
 /**
+ * Months in the window whose invoice lines repeat an earlier month line for line
+ * (flagged by the pipeline, check V13; see etl/month_copies.py).
+ */
+export function copiedMonths(data, months) {
+  const set = new Set(months);
+  return data.month_copies.filter((r) => r.is_copy && set.has(r.period));
+}
+
+/** Copy check for every month, keyed by period (for labelling the month picker). */
+export function monthCopyIndex(data) {
+  return new Map(data.month_copies.map((r) => [r.period, r]));
+}
+
+/**
+ * Customers grouped by their sales rep, with the change vs prior year.
+ * Each customer also carries its last month with sales (over all months, all regions),
+ * so customers who stopped buying are visible. Reps are sorted worst change first.
+ */
+export function salesRepBreakdown(data, win, region) {
+  const dim = new Map(data.customers.map((c) => [c.customer_id, c]));
+  const lastSale = new Map();
+  for (const r of data.customer_month) {
+    if (r.sales > 0 && (lastSale.get(r.customer_id) ?? "") < r.period) lastSale.set(r.customer_id, r.period);
+  }
+  const inWindow = new Set([...win.cur, ...win.py]);
+  const regionsOfCustomer = new Map();
+  for (const r of data.customer_month) {
+    if (!inWindow.has(r.period) || !inRegion(region)(r)) continue;
+    const set = regionsOfCustomer.get(r.customer_id) || new Set();
+    set.add(r.region);
+    regionsOfCustomer.set(r.customer_id, set);
+  }
+  const reps = new Map();
+  for (const c of compareBy(data.customer_month, win, (r) => r.customer_id, region)) {
+    if (c.sales === 0 && c.pySales === 0) continue;
+    const rep = dim.get(c.key)?.sales_rep ?? "Unmapped";
+    const o = reps.get(rep) || { rep, customers: [], regions: new Set() };
+    const regions = regionsOfCustomer.get(c.key) ?? new Set();
+    regions.forEach((x) => o.regions.add(x));
+    o.customers.push({
+      ...c,
+      name: dim.get(c.key)?.name ?? c.key,
+      regions: [...regions].sort(),
+      lastSale: lastSale.get(c.key) ?? null,
+      stopped: c.pySales > 0 && c.sales <= 0,
+    });
+    reps.set(rep, o);
+  }
+  return [...reps.values()]
+    .map((o) => {
+      const sales = preciseSum(o.customers.map((c) => c.sales));
+      const pySales = preciseSum(o.customers.map((c) => c.pySales));
+      const stopped = o.customers.filter((c) => c.stopped);
+      return {
+        rep: o.rep,
+        regions: [...o.regions].sort(),
+        customers: o.customers.sort((a, b) => a.change - b.change),
+        sales,
+        pySales,
+        change: sales - pySales,
+        changePct: growth(sales, pySales),
+        active: o.customers.filter((c) => c.sales > 0).length,
+        activePy: o.customers.filter((c) => c.pySales > 0).length,
+        stoppedCount: stopped.length,
+        stoppedPySales: preciseSum(stopped.map((c) => c.pySales)),
+      };
+    })
+    .sort((a, b) => a.change - b.change);
+}
+
+/**
  * View-level reconciliation (front-end DQ check, run on every filter change):
  * the KPI tiles and every breakdown panel must show the same totals.
  */
@@ -507,6 +578,12 @@ export function reconcileView(data, win, region) {
       tol,
     ],
   ];
+  checks.push([
+    "Sales rep breakdown sales = KPI sales",
+    preciseSum(salesRepBreakdown(data, win, region).map((r) => r.sales)),
+    sales,
+    tolFor(nRows(data.customer_month)),
+  ]);
   // Open order book: the layer breakdown must equal the open orders in region_month (all order months).
   const openLayers = data.open_orders_layers.filter(inRegion(region));
   checks.push([

@@ -8,6 +8,7 @@ import {
   comparisonWindow,
   compareBy,
   compareBySplit,
+  copiedMonths,
   customerSummary,
   expenseAccounts,
   expenseByGroupSplit,
@@ -15,6 +16,7 @@ import {
   inventorySummary,
   kpis,
   latestActualPeriod,
+  monthCopyIndex,
   monthlyTrend,
   openOrderBook,
   openOrderSummary,
@@ -22,6 +24,7 @@ import {
   primaryRegion,
   receivablesSummary,
   reconcileView,
+  salesRepBreakdown,
   regionTable,
   regionsOf,
   selectionLabel,
@@ -31,6 +34,7 @@ import {
 import { STATUS, money, pct, percentDiff, full, status } from "./format.js";
 import { openLayerColors, regionColors, useTheme } from "./theme.js";
 import { Card, Delta, InlineBar, StatTile, StatusChip } from "./components/ui.jsx";
+import { SalesRepPanel } from "./components/SalesReps.jsx";
 import {
   ChangeBars,
   Columns,
@@ -125,6 +129,8 @@ function Dashboard({ manifest, dqReport, data, checks }) {
   const opexAccounts = useMemo(() => expenseAccounts(data, win), [data, win]);
   const openBook = useMemo(() => openOrderBook(data, region), [data, region]);
   const openTop = useMemo(() => openOrdersTop(data, region), [data, region]);
+  const reps = useMemo(() => salesRepBreakdown(data, win, region), [data, win, region]);
+  const copyIndex = useMemo(() => monthCopyIndex(data), [data]);
 
   // Fail closed: if the view's own totals disagree, show no numbers.
   if (viewFailures.length) {
@@ -141,11 +147,26 @@ function Dashboard({ manifest, dqReport, data, checks }) {
   const ar = receivablesSummary(data.ar_accounts);
   const inv = inventorySummary(data.inventory_by_class);
   const open = openOrderSummary(data, region);
+  const copies = copiedMonths(data, win.cur);
   const layerKeys = OPEN_LAYERS.map((l) => l.key);
   const layerColors = openLayerColors(t, layerKeys);
   const layerLabels = Object.fromEntries(OPEN_LAYERS.map((l) => [l.key, l.label]));
   const cust = customerSummary(customers, k.sales, k.pySales);
-  const attention = buildAttention({ k, win, regionsTbl, products, opexAccounts, open, ar, inv, region, cust, latest });
+  const attention = buildAttention({
+    k,
+    win,
+    regionsTbl,
+    products,
+    opexAccounts,
+    open,
+    ar,
+    inv,
+    region,
+    cust,
+    latest,
+    copies,
+    reps,
+  });
 
   const maxCust = Math.max(...cust.top10.map((c) => c.sales), 1);
   const pyRegion = primaryRegion(data.customer_month, win.py, region); // where lost customers used to buy
@@ -173,6 +194,7 @@ function Dashboard({ manifest, dqReport, data, checks }) {
                   <option key={m} value={m}>
                     {c.month_label} {c.fiscal_year}
                     {m === latest ? " (latest actuals)" : ""}
+                    {copyIndex.get(m)?.is_copy ? ` (repeats ${copyIndex.get(m).match_period})` : ""}
                   </option>
                 );
               })}
@@ -236,6 +258,16 @@ function Dashboard({ manifest, dqReport, data, checks }) {
           earlier reporting month above if it is still open.
         </p>
       )}
+
+      {copies.map((c) => (
+        <p key={c.period} className="notice copy" role="alert">
+          <b>Copied data: {c.period}</b> repeats {c.match_period}. {pct(c.identical_share, 0, false)} of its{" "}
+          {c.lines.toLocaleString("en-GB")} invoice lines ({money(c.identical_sales)} of {money(c.sales)} sales) are
+          identical to {c.match_period} in customer, item, quantity and amount; only the invoice numbers differ.{" "}
+          {win.cur.length > 1 ? "It is included in the year-to-date figures. " : ""}Treat its actuals with caution.
+          Pipeline check V13.
+        </p>
+      ))}
 
       <section className="tiles" aria-label="Headline figures">
         <StatTile hero label={`Sales, ${win.label}`} value={money(k.sales)}>
@@ -506,6 +538,8 @@ function Dashboard({ manifest, dqReport, data, checks }) {
             </tbody>
           </table>
         </Card>
+
+        <SalesRepPanel reps={reps} win={win} label={label} />
 
         <Card
           title="Operating expenses vs budget by account group"
@@ -790,8 +824,35 @@ const AR_OVERDUE_SHARE = 0.05; // receivables overdue 31+ days
 const SLOW_INVENTORY_SHARE = 0.3; // inventory value turning under SLOW_MOVER_MAX_TURNS a year
 
 /** Plain-language call-outs, ordered by severity. Every number comes from metrics.js. */
-function buildAttention({ k, win, regionsTbl, products, opexAccounts, open, ar, inv, region, cust, latest }) {
+function buildAttention({
+  k,
+  win,
+  regionsTbl,
+  products,
+  opexAccounts,
+  open,
+  ar,
+  inv,
+  region,
+  cust,
+  latest,
+  copies,
+  reps,
+}) {
   const out = [];
+  for (const c of copies) {
+    out.push({
+      s: STATUS.critical,
+      text: `${c.period} looks copied: ${pct(c.identical_share, 0, false)} of its invoice lines (${money(c.identical_sales)}) repeat ${c.match_period} exactly. Confirm the month's actuals before relying on them.`,
+    });
+  }
+  const worstRep = reps[0];
+  if (worstRep && worstRep.change < 0 && worstRep.stoppedCount > 0) {
+    out.push({
+      s: STATUS.watch,
+      text: `Sales rep ${worstRep.rep} has the largest decline: ${money(worstRep.change)} vs prior year, with ${worstRep.stoppedCount} of ${worstRep.activePy} customers no longer buying.`,
+    });
+  }
   if (cust.lostCount > 0 && cust.lostPyShare > LOST_CUSTOMER_SALES_SHARE) {
     out.push({
       s: STATUS.critical,
